@@ -6,13 +6,12 @@ struct MainView: View {
 
     @State private var showSettingsSheet = false
     @State private var showSetTimerSheet = false
-    @State private var showServerSheet = false
+    @State private var showAccountSheet = false
 
     @State private var setHoursStr = "1"
     @State private var setMinutesStr = "0"
     @State private var setSecondsStr = "0"
     @State private var saveAsDefault = true
-    @State private var draftServerURL = ""
 
     @State private var bounceScale: CGFloat = 1.0
     @State private var shakeX: CGFloat = 0
@@ -46,11 +45,11 @@ struct MainView: View {
 
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(vm.isSSEConnected ? Color.green : Color.orange)
+                            .fill(vm.tiktokState.status == "connected" ? Color.green : Color.gray)
                             .frame(width: 7, height: 7)
                         Text(maskedKeyLabel(vm.activeKey))
                             .font(.caption.monospaced().weight(.bold))
-                            .foregroundColor(Color.white.opacity(0.72))
+                            .foregroundColor(Color.white.opacity(0.75))
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -58,12 +57,11 @@ struct MainView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 99, style: .continuous))
 
                     Button {
-                        draftServerURL = vm.serverURL
-                        showServerSheet = true
+                        showAccountSheet = true
                     } label: {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(Color.white.opacity(0.8))
+                        Image(systemName: "person.badge.key.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.82))
                             .padding(8)
                             .background(Color.white.opacity(0.08))
                             .clipShape(Circle())
@@ -71,7 +69,7 @@ struct MainView: View {
                 }
                 .padding(.top, 4)
 
-                // Khung Đồng Hồ Tối Giản + Hiệu ứng nảy/rung
+                // Khung Đồng Hồ Tối Giản + Hiệu ứng nảy/rung 0 giây trễ
                 VStack(spacing: 14) {
                     ZStack(alignment: .top) {
                         if let eff = vm.activeEffect {
@@ -93,7 +91,7 @@ struct MainView: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            Task { await vm.toggleTimer() }
+                            vm.toggleTimer()
                         } label: {
                             Text(vm.isRunning ? "Tạm dừng" : "Bắt đầu")
                                 .font(.subheadline.weight(.heavy))
@@ -117,7 +115,7 @@ struct MainView: View {
                         }
 
                         Button {
-                            Task { await vm.resetTimer() }
+                            vm.resetTimer()
                         } label: {
                             Text("Đặt lại")
                                 .font(.subheadline.weight(.bold))
@@ -182,7 +180,7 @@ struct MainView: View {
 
                         if vm.tiktokState.status == "connected" || vm.tiktokState.status == "connecting" {
                             Button {
-                                Task { await vm.disconnectTikTok() }
+                                vm.disconnectTikTok()
                             } label: {
                                 Text("Ngắt")
                                     .font(.subheadline.weight(.bold))
@@ -267,8 +265,8 @@ struct MainView: View {
         .sheet(isPresented: $showSetTimerSheet) {
             setTimerModalView
         }
-        .sheet(isPresented: $showServerSheet) {
-            serverSettingsModalView
+        .sheet(isPresented: $showAccountSheet) {
+            accountInfoModalView
         }
     }
 
@@ -366,10 +364,8 @@ struct MainView: View {
                     let m = max(0, Int(setMinutesStr) ?? 0)
                     let s = max(0, Int(setSecondsStr) ?? 0)
                     let totalSec = max(1, h * 3600 + m * 60 + s)
-                    Task {
-                        await vm.setTimer(seconds: totalSec, saveDefault: saveAsDefault)
-                        showSetTimerSheet = false
-                    }
+                    vm.setTimer(seconds: totalSec, saveDefault: saveAsDefault)
+                    showSetTimerSheet = false
                 } label: {
                     Text("Xác nhận")
                         .font(.headline.weight(.heavy))
@@ -395,65 +391,68 @@ struct MainView: View {
         .preferredColorScheme(.dark)
     }
 
-    private var serverSettingsModalView: some View {
+    private var accountInfoModalView: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Địa chỉ Server NodeJS")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(.white)
-
-                TextField("http://192.168.1.67:8090", text: $draftServerURL)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.subheadline.monospaced())
-                    .foregroundColor(.white)
-                    .padding(12)
-                    .background(Color(red: 22.0/255.0, green: 25.0/255.0, blue: 34.0/255.0))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                Button {
-                    Task {
-                        await vm.updateServerURL(draftServerURL)
-                        showServerSheet = false
-                    }
-                } label: {
-                    Text("Lưu & Kết nối lại")
-                        .font(.headline.weight(.bold))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(LinearGradient(colors: [cyan, pink], startPoint: .leading, endPoint: .trailing))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-
-                Divider().background(Color.white.opacity(0.15))
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Key đang kích hoạt (1-1 thiết bị):")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Chế độ chạy:")
                         .font(.caption.weight(.bold))
                         .foregroundColor(.gray)
+                    Text("Độc lập 100% trên iPhone (Wi-Fi / 4G, không cần PC/Server)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(cyan)
+
+                    Text("Key đang kích hoạt:")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.gray)
+                        .padding(.top, 6)
                     Text(vm.activeKey)
                         .font(.footnote.monospaced().weight(.bold))
                         .foregroundColor(.white)
+
                     Text("Mã thiết bị iPhone (Keychain):")
                         .font(.caption.weight(.bold))
                         .foregroundColor(.gray)
-                        .padding(.top, 4)
+                        .padding(.top, 6)
                     Text(vm.deviceId)
                         .font(.caption2.monospaced())
                         .foregroundColor(Color.white.opacity(0.65))
+
+                    Text("Dữ liệu đã lưu riêng cho Key này:")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.gray)
+                        .padding(.top, 6)
+                    Text("\(vm.rules.count) quy tắc quà • \(vm.customSounds.count) âm thanh tải lên")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(.white)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                Button {
+                    showAccountSheet = false
+                    vm.switchToAnotherKey()
+                } label: {
+                    Text("Đổi sang Key khác")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(pink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(pink.opacity(0.16))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 Spacer()
             }
             .padding(20)
             .background(Color(red: 13.0/255.0, green: 15.0/255.0, blue: 20.0/255.0).ignoresSafeArea())
-            .navigationTitle("Thông tin & Server")
+            .navigationTitle("Thông tin Key")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { showServerSheet = false }
+                    Button("Đóng") { showAccountSheet = false }
                 }
             }
         }

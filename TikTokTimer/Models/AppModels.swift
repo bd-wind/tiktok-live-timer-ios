@@ -1,30 +1,5 @@
 import Foundation
 
-struct WorkspaceState: Codable {
-    var key: String?
-    var serverNow: Double?
-    var timer: TimerState
-    var tiktok: TikTokState
-    var rules: [GiftRule]
-    var interactions: InteractionsConfig
-    var hls: HLSState?
-}
-
-struct HLSState: Codable {
-    var active: Bool
-    var m3u8Url: String
-    var playerUrl: String
-}
-
-struct TimerState: Codable {
-    var remainingMs: Double
-    var running: Bool
-    var syncedAt: Double
-    var allowNegative: Bool
-    var defaultSeconds: Double
-    var lastEffect: TimerEffect?
-}
-
 struct TimerEffect: Codable, Equatable {
     var kind: String
     var deltaText: String
@@ -32,12 +7,14 @@ struct TimerEffect: Codable, Equatable {
     var label: String?
 }
 
-struct TikTokState: Codable {
+struct TikTokState: Codable, Equatable {
     var status: String
     var username: String
     var roomId: String
     var viewerCount: Int
     var error: String
+
+    static let empty = TikTokState(status: "disconnected", username: "", roomId: "", viewerCount: 0, error: "")
 }
 
 struct GiftRule: Codable, Identifiable, Equatable {
@@ -98,79 +75,8 @@ struct InteractionsConfig: Codable, Equatable {
 struct SoundItem: Codable, Identifiable, Equatable {
     var id: String
     var name: String
-    var url: String
-    var durationMs: Double?
-    var isCustom: Bool?
-}
-
-struct AudioEnqueuePayload: Codable {
-    var soundId: String?
-    var url: String
-    var count: Int
-}
-
-struct ActivateResponse: Codable {
-    var ok: Bool
-    var key: String?
-    var activatedAt: Double?
-    var error: String?
-}
-
-struct VerifyResponse: Codable {
-    var ok: Bool
-    var key: String?
-    var deviceId: String?
-    var error: String?
-}
-
-struct GiftsResponse: Codable {
-    var ok: Bool
-    var count: Int?
-    var gifts: [GiftItem]?
-    var error: String?
-}
-
-struct SoundsResponse: Codable {
-    var ok: Bool
-    var sounds: [SoundItem]?
-    var error: String?
-}
-
-struct UploadSoundResponse: Codable {
-    var ok: Bool
-    var sound: SoundItem?
-    var sounds: [SoundItem]?
-    var error: String?
-}
-
-struct RulesResponse: Codable {
-    var ok: Bool
-    var rules: [GiftRule]?
-    var error: String?
-}
-
-struct InteractionsResponse: Codable {
-    var ok: Bool
-    var interactions: InteractionsConfig?
-    var error: String?
-}
-
-struct TimerControlResponse: Codable {
-    var ok: Bool
-    var state: WorkspaceState?
-    var error: String?
-}
-
-struct ConnectResponse: Codable {
-    var ok: Bool
-    var tiktok: TikTokState?
-    var error: String?
-}
-
-struct APIErrorEnvelope: Codable {
-    var ok: Bool?
-    var authError: Bool?
-    var error: String?
+    var fileName: String
+    var isBundled: Bool
 }
 
 struct LocalWorkspaceBackup: Codable {
@@ -185,7 +91,8 @@ struct LocalWorkspaceBackup: Codable {
     var running: Bool
     var syncedAt: Double
     var lastEffect: TimerEffect?
-    var sounds: [SoundItem]?
+    var customSounds: [SoundItem]?
+    var cachedGifts: [GiftItem]?
 }
 
 struct ClockRenderSnapshot {
@@ -252,13 +159,11 @@ enum TimeFormatting {
     }
 
     static func normalizeViText(_ text: String) -> String {
-        let lowered = text
-            .replacingOccurrences(of: "đ", with: "d")
+        text.replacingOccurrences(of: "đ", with: "d")
             .replacingOccurrences(of: "Đ", with: "d")
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return lowered
     }
 
     static let giftSynonyms: [String: [String]] = [

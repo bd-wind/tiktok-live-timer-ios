@@ -18,23 +18,22 @@ private enum AudioUploadTarget {
 }
 
 struct GiftIconImage: View {
-    @ObservedObject var vm: AppViewModel
-    let rawIcon: String
+    let urls: [String]
     let size: CGFloat
 
-    @State private var useProxyFallback = false
+    @State private var urlIndex = 0
 
     var body: some View {
         Group {
-            if let url = vm.giftImageURL(for: rawIcon, useProxy: useProxyFallback) {
+            if urlIndex < urls.count, let url = URL(string: urls[urlIndex]) {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let img):
                         img.resizable().scaledToFit()
                     case .failure:
-                        if !useProxyFallback {
+                        if urlIndex + 1 < urls.count {
                             Color.clear
-                                .onAppear { useProxyFallback = true }
+                                .onAppear { urlIndex += 1 }
                         } else {
                             Image(systemName: "gift.fill")
                                 .foregroundColor(.pink)
@@ -43,7 +42,7 @@ struct GiftIconImage: View {
                         ProgressView().scaleEffect(0.65)
                     }
                 }
-                .id(url)
+                .id(url.absoluteString)
             } else {
                 Image(systemName: "gift.fill")
                     .foregroundColor(.pink)
@@ -112,6 +111,14 @@ struct SettingsSheetView: View {
             let idStr = String(gift.id)
             return terms.contains { nameNorm.contains($0) || idStr == $0 }
         }
+    }
+
+    private func iconUrls(for gift: GiftItem) -> [String] {
+        var arr = gift.iconUrls ?? []
+        if !gift.icon.isEmpty && !arr.contains(gift.icon) {
+            arr.insert(gift.icon, at: 0)
+        }
+        return arr
     }
 
     var body: some View {
@@ -248,7 +255,7 @@ struct SettingsSheetView: View {
                             selectGift(gift)
                         } label: {
                             VStack(spacing: 5) {
-                                GiftIconImage(vm: vm, rawIcon: gift.icon, size: 42)
+                                GiftIconImage(urls: iconUrls(for: gift), size: 42)
                                 Text(gift.name)
                                     .font(.caption2.weight(.bold))
                                     .foregroundColor(.white)
@@ -274,7 +281,7 @@ struct SettingsSheetView: View {
             if let gift = selectedGift {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
-                        GiftIconImage(vm: vm, rawIcon: gift.icon, size: 38)
+                        GiftIconImage(urls: iconUrls(for: gift), size: 38)
                         Text("\(gift.name) (\(gift.diamondCount) xu)")
                             .font(.subheadline.weight(.heavy))
                             .foregroundColor(.white)
@@ -310,7 +317,7 @@ struct SettingsSheetView: View {
                             deltaSeconds: sec,
                             soundId: ruleSoundId
                         )
-                        Task { await vm.saveGiftRule(rule) }
+                        vm.saveGiftRule(rule)
                     } label: {
                         Text("Lưu quy tắc quà này")
                             .font(.subheadline.weight(.heavy))
@@ -343,7 +350,7 @@ struct SettingsSheetView: View {
                 } else {
                     ForEach(vm.rules) { r in
                         HStack(spacing: 10) {
-                            GiftIconImage(vm: vm, rawIcon: r.giftIcon, size: 34)
+                            GiftIconImage(urls: r.giftIcon.isEmpty ? [] : [r.giftIcon], size: 34)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(r.giftName) (\(r.diamondCount) xu)")
                                     .font(.caption.weight(.bold))
@@ -360,7 +367,7 @@ struct SettingsSheetView: View {
                             }
                             Spacer()
                             Button("Test") {
-                                Task { await vm.sendTestEvent(type: "gift", giftId: r.giftId, count: 1) }
+                                vm.sendTestGift(rule: r)
                             }
                             .font(.caption.weight(.bold))
                             .foregroundColor(.white)
@@ -370,7 +377,7 @@ struct SettingsSheetView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                             Button("Xóa") {
-                                Task { await vm.deleteGiftRule(giftId: r.giftId) }
+                                vm.deleteGiftRule(giftId: r.giftId)
                             }
                             .font(.caption.weight(.bold))
                             .foregroundColor(.pink)
@@ -418,7 +425,7 @@ struct SettingsSheetView: View {
                         deltaSeconds: max(1, abs(computeSeconds(h: likeH, m: likeM, s: likeS, op: 1))) * likeOp,
                         soundId: likeSoundId
                     )
-                    Task { await vm.saveLikeConfig(cfg) }
+                    vm.saveLikeConfig(cfg)
                 } label: {
                     Text("Lưu Tap Tim")
                         .font(.subheadline.weight(.heavy))
@@ -430,7 +437,7 @@ struct SettingsSheetView: View {
                 }
 
                 Button {
-                    Task { await vm.sendTestEvent(type: "like", likeCount: 12, toastMsg: "Đã test 12 Tap Tim") }
+                    vm.sendTestLike()
                 } label: {
                     Text("Test (12 tim)")
                         .font(.subheadline.weight(.bold))
@@ -465,7 +472,7 @@ struct SettingsSheetView: View {
                         soundId: followSoundId,
                         oncePerSession: followOnce
                     )
-                    Task { await vm.saveFollowConfig(cfg) }
+                    vm.saveFollowConfig(cfg)
                 } label: {
                     Text("Lưu Follow")
                         .font(.subheadline.weight(.heavy))
@@ -477,7 +484,7 @@ struct SettingsSheetView: View {
                 }
 
                 Button {
-                    Task { await vm.sendTestEvent(type: "follow", toastMsg: "Đã test Follow") }
+                    vm.sendTestFollow()
                 } label: {
                     Text("Test Follow")
                         .font(.subheadline.weight(.bold))
@@ -521,7 +528,7 @@ struct SettingsSheetView: View {
                         soundId: shareSoundId,
                         delaySeconds: max(0, Double(shareDelay) ?? 0)
                     )
-                    Task { await vm.saveShareConfig(cfg) }
+                    vm.saveShareConfig(cfg)
                 } label: {
                     Text("Lưu Share")
                         .font(.subheadline.weight(.heavy))
@@ -533,7 +540,7 @@ struct SettingsSheetView: View {
                 }
 
                 Button {
-                    Task { await vm.sendTestEvent(type: "share", toastMsg: "Đã test Share") }
+                    vm.sendTestShare()
                 } label: {
                     Text("Test Share")
                         .font(.subheadline.weight(.bold))
@@ -639,7 +646,7 @@ struct SettingsSheetView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 Button("Nghe") {
-                    Task { await vm.previewSound(soundId: selectedId.wrappedValue) }
+                    vm.previewSound(soundId: selectedId.wrappedValue)
                 }
                 .font(.caption.weight(.bold))
                 .foregroundColor(.white)
@@ -717,22 +724,20 @@ struct SettingsSheetView: View {
         guard case .success(let urls) = result, let fileURL = urls.first else {
             return
         }
-        Task {
-            let accessed = fileURL.startAccessingSecurityScopedResource()
-            defer {
-                if accessed { fileURL.stopAccessingSecurityScopedResource() }
-            }
-            guard let data = try? Data(contentsOf: fileURL) else {
-                vm.showToast("Không đọc được file âm thanh đã chọn")
-                return
-            }
-            if let uploaded = await vm.uploadAudioFile(fileName: fileURL.lastPathComponent, data: data) {
-                switch uploadTarget {
-                case .giftRule: ruleSoundId = uploaded.id
-                case .like: likeSoundId = uploaded.id
-                case .follow: followSoundId = uploaded.id
-                case .share: shareSoundId = uploaded.id
-                }
+        let accessed = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { fileURL.stopAccessingSecurityScopedResource() }
+        }
+        guard let data = try? Data(contentsOf: fileURL) else {
+            vm.showToast("Không đọc được file âm thanh đã chọn")
+            return
+        }
+        if let uploaded = vm.importAudioFile(fileName: fileURL.lastPathComponent, data: data) {
+            switch uploadTarget {
+            case .giftRule: ruleSoundId = uploaded.id
+            case .like: likeSoundId = uploaded.id
+            case .follow: followSoundId = uploaded.id
+            case .share: shareSoundId = uploaded.id
             }
         }
     }

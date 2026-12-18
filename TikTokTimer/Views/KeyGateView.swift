@@ -2,12 +2,11 @@ import SwiftUI
 
 struct KeyGateView: View {
     @ObservedObject var vm: AppViewModel
-    @State private var showServerConfig = false
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                Spacer(minLength: 48)
+                Spacer(minLength: 56)
 
                 VStack(spacing: 16) {
                     Image("BrandLogo")
@@ -21,7 +20,7 @@ struct KeyGateView: View {
                         .font(.system(size: 26, weight: .heavy))
                         .foregroundColor(.white)
 
-                    Text("Nhập Key kích hoạt (1 Key / 1 iPhone • tự lưu giao diện riêng)")
+                    Text("Nhập Key kích hoạt (mỗi Key có giao diện & dữ liệu riêng)")
                         .font(.footnote.weight(.medium))
                         .foregroundColor(Color.white.opacity(0.68))
                         .multilineTextAlignment(.center)
@@ -78,26 +77,10 @@ struct KeyGateView: View {
                             .multilineTextAlignment(.center)
                     }
 
-                    DisclosureGroup("Cấu hình địa chỉ Server", isExpanded: $showServerConfig) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            TextField("http://192.168.1.67:8090", text: $vm.serverURL)
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .font(.footnote.monospaced())
-                                .foregroundColor(.white)
-                                .padding(10)
-                                .background(Color(red: 11.0/255.0, green: 13.0/255.0, blue: 20.0/255.0))
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            Text("Mã thiết bị: \(vm.deviceId)")
-                                .font(.caption2.monospaced())
-                                .foregroundColor(Color.white.opacity(0.45))
-                        }
-                        .padding(.top, 8)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(Color.white.opacity(0.65))
-                    .padding(.top, 6)
+                    Text("Mã thiết bị: \(vm.deviceId)")
+                        .font(.caption2.monospaced())
+                        .foregroundColor(Color.white.opacity(0.42))
+                        .padding(.top, 4)
                 }
                 .padding(24)
                 .background(Color(red: 22.0/255.0, green: 25.0/255.0, blue: 34.0/255.0))

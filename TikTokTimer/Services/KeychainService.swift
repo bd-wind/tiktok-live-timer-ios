@@ -8,8 +8,6 @@ final class KeychainService {
     private let serviceName = "com.tiktoktimer.liveapp"
     private let deviceAccount = "device_id"
     private let keyAccount = "app_key"
-    private let serverAccount = "server_url"
-    private let defaultServerURL = "http://192.168.1.67:8090"
 
     private init() {}
 
@@ -38,30 +36,6 @@ final class KeychainService {
                 delete(account: keyAccount)
             }
         }
-    }
-
-    var savedServerURL: String {
-        get {
-            let raw = loadString(account: serverAccount) ?? defaultServerURL
-            return normalizeServerURL(raw)
-        }
-        set {
-            let normalized = normalizeServerURL(newValue)
-            if !normalized.isEmpty {
-                saveString(normalized, account: serverAccount)
-            }
-        }
-    }
-
-    func normalizeServerURL(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        if !trimmed.isEmpty && !trimmed.lowercased().hasPrefix("http://") && !trimmed.lowercased().hasPrefix("https://") {
-            trimmed = "http://" + trimmed
-        }
-        return trimmed.isEmpty ? defaultServerURL : trimmed
     }
 
     private func saveString(_ value: String, account: String) {

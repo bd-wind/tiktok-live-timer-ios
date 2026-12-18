@@ -4,13 +4,12 @@ import AVFoundation
 
 @MainActor
 final class AppViewModel: ObservableObject {
-    // Auth & Server
+    // Auth
     @Published var isAuthenticated = false
     @Published var isCheckingAuth = true
     @Published var activeKey = ""
     @Published var keyInput = ""
     @Published var keyError = ""
-    @Published var serverURL: String
     let deviceId: String
 
     // Timer & Visual Effect
@@ -23,7 +22,7 @@ final class AppViewModel: ObservableObject {
 
     // TikTok Live
     @Published var usernameInput = ""
-    @Published var tiktokState = TikTokState(status: "disconnected", username: "", roomId: "", viewerCount: 0, error: "")
+    @Published var tiktokState = TikTokState.empty
     @Published var isConnectingTikTok = false
 
     // Rules, Gifts, Sounds, Interactions
@@ -32,30 +31,31 @@ final class AppViewModel: ObservableObject {
     @Published var isLoadingGifts = false
     @Published var giftsError = ""
     @Published var sounds: [SoundItem] = []
+    @Published var customSounds: [SoundItem] = []
     @Published var interactions = InteractionsConfig.default
 
-    // Status & Toast
+    // Toast
     @Published var toastMessage: String?
-    @Published var isSSEConnected = false
 
     let pipController = PiPClockController()
-    private let sseClient = SSEClient()
+    private let liveClient = TikTokLiveDirectClient()
+    private let windxEngine = WindXEventEngine()
     private let fifoPlayer = FIFOAudioPlayer.shared
     private let keychain = KeychainService.shared
     private let store = LocalWorkspaceStore.shared
+    private let keyAuth = KeyAuthService.shared
 
+    private let floorMs: Double = 60_000
     private var baseRemainingMs: Double = 3_600_000
     private var baseSyncedAt: TimeInterval = Date().timeIntervalSince1970
-    private var lastEffectAtMs: Double = 0
     private var lastActiveEffectTimestamp: TimeInterval = 0
     private var tickTimer: Timer?
     private var toastTask: Task<Void, Never>?
-    private var initialSyncDone = false
     private var isBooted = false
 
     init() {
         self.deviceId = keychain.getOrCreateDeviceId()
-        self.serverURL = keychain.savedServerURL
+        self.sounds = store.builtInSounds()
 
         setupCallbacks()
 
@@ -67,23 +67,63 @@ final class AppViewModel: ObservableObject {
     private func setupCallbacks() {
         pipController.onToggleRunningRequested = { [weak self] wantRunning in
             guard let self = self else { return }
-            Task {
-                await self.setTimerRunning(wantRunning)
+            self.setTimerRunning(wantRunning)
+        }
+
+        liveClient.onGift = { [weak self] ev in
+            guard let self = self else { return }
+            if let action = self.windxEngine.processGift(
+                event: ev,
+                isSimulated: false,
+                isTimerRunning: self.isRunning,
+                rules: self.rules,
+                catalog: self.allGifts
+            ) {
+                self.applyTriggerAction(action, allowWhilePaused: false)
             }
         }
 
-        sseClient.onConnectionState = { [weak self] connected in
-            self?.isSSEConnected = connected
+        liveClient.onLike = { [weak self] ev in
+            guard let self = self else { return }
+            if let action = self.windxEngine.processLike(
+                event: ev,
+                isSimulated: false,
+                isTimerRunning: self.isRunning,
+                config: self.interactions.like
+            ) {
+                self.applyTriggerAction(action, allowWhilePaused: false)
+            }
         }
 
-        sseClient.onAuthFailure = { [weak self] msg in
+        liveClient.onSocial = { [weak self] ev in
             guard let self = self else { return }
-            self.handleAuthInvalidated(message: msg)
+            if let followAction = self.windxEngine.processSocial(
+                event: ev,
+                isSimulated: false,
+                isTimerRunning: self.isRunning,
+                followCfg: self.interactions.follow,
+                shareCfg: self.interactions.share,
+                onShareTriggered: { [weak self] shareAction in
+                    self?.applyTriggerAction(shareAction, allowWhilePaused: false)
+                }
+            ) {
+                self.applyTriggerAction(followAction, allowWhilePaused: false)
+            }
         }
 
-        sseClient.onEvent = { [weak self] eventName, data in
+        liveClient.onViewerCount = { [weak self] viewers in
             guard let self = self else { return }
-            self.handleSSEEvent(name: eventName, data: data)
+            self.tiktokState.viewerCount = viewers
+        }
+
+        liveClient.onStreamEnd = { [weak self] reason in
+            guard let self = self else { return }
+            self.handleLiveEndedOrDisconnected(reason: reason)
+        }
+
+        liveClient.onDisconnected = { [weak self] reason in
+            guard let self = self else { return }
+            self.handleLiveEndedOrDisconnected(reason: reason)
         }
     }
 
@@ -97,51 +137,41 @@ final class AppViewModel: ObservableObject {
         }
 
         activeKey = savedKey
-        restoreLocalSnapshotIfPresent(forKey: savedKey)
+        loadWorkspaceForKey(savedKey)
 
         do {
-            _ = try await APIClient.shared.verifyKey(baseURL: serverURL, key: savedKey, deviceId: deviceId)
-            isAuthenticated = true
-            isCheckingAuth = false
-            await bootAuthenticatedSession()
-        } catch let err as APIError {
+            try await keyAuth.verify(key: savedKey, deviceId: deviceId)
+            enterAuthenticatedApp()
+        } catch let err as KeyAuthError {
             switch err {
-            case .authError(let msg):
-                handleAuthInvalidated(message: msg)
+            case .message(let msg):
+                invalidateCurrentKey(message: msg)
                 isCheckingAuth = false
-            case .networkError(let msg), .serverError(let msg):
-                // Giữ giao diện & trạng thái riêng của Key đã lưu cục bộ khi mạng tạm gián đoạn
-                isAuthenticated = true
-                isCheckingAuth = false
+            case .network(let msg):
+                // Mạng tạm gián đoạn nhưng key hợp lệ đã lưu cục bộ -> giữ giao diện hoạt động
+                enterAuthenticatedApp()
                 showToast(msg)
-                await bootAuthenticatedSession()
             }
         } catch {
-            isAuthenticated = true
-            isCheckingAuth = false
-            await bootAuthenticatedSession()
+            enterAuthenticatedApp()
         }
     }
 
     func activateKey() async {
-        let cleaned = keyInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !cleaned.isEmpty else {
+        let raw = keyInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !raw.isEmpty else {
             keyError = "Vui lòng nhập Key kích hoạt."
             return
         }
-        keychain.savedServerURL = serverURL
         keyError = ""
         isCheckingAuth = true
 
         do {
-            let res = try await APIClient.shared.activateKey(baseURL: serverURL, key: cleaned, deviceId: deviceId)
-            let finalKey = (res.key ?? cleaned).uppercased()
+            let finalKey = try await keyAuth.activate(key: raw, deviceId: deviceId)
             keychain.savedKey = finalKey
             activeKey = finalKey
-            restoreLocalSnapshotIfPresent(forKey: finalKey)
-            isAuthenticated = true
-            isCheckingAuth = false
-            await bootAuthenticatedSession()
+            loadWorkspaceForKey(finalKey)
+            enterAuthenticatedApp()
             showToast("Đã kích hoạt Key thành công")
         } catch {
             keyError = error.localizedDescription
@@ -149,92 +179,103 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func updateServerURL(_ rawURL: String) async {
-        let normalized = keychain.normalizeServerURL(rawURL)
-        keychain.savedServerURL = normalized
-        serverURL = normalized
-        showToast("Đã lưu Server: \(normalized)")
-        if isAuthenticated {
-            sseClient.start(baseURL: serverURL, key: activeKey, deviceId: deviceId)
-            await refreshStateSilently()
-            await loadSounds(preloadFiles: true)
-            await loadGifts(forceRefresh: false)
-        }
-    }
-
-    private func handleAuthInvalidated(message: String) {
-        sseClient.stop()
+    func switchToAnotherKey() {
+        liveClient.disconnect(reason: nil)
+        windxEngine.resetSession(connectedAtMs: 0)
+        tiktokState = .empty
         tickTimer?.invalidate()
         tickTimer = nil
         fifoPlayer.clearQueue()
+        saveLocalSnapshot()
+
         keychain.savedKey = nil
         activeKey = ""
+        keyInput = ""
+        keyError = ""
         isAuthenticated = false
         isBooted = false
-        initialSyncDone = false
+    }
+
+    private func invalidateCurrentKey(message: String) {
+        switchToAnotherKey()
         keyError = message
     }
 
-    private func bootAuthenticatedSession() async {
-        guard !activeKey.isEmpty else { return }
+    private func enterAuthenticatedApp() {
+        isAuthenticated = true
+        isCheckingAuth = false
         if !isBooted {
             isBooted = true
             startLocalClockLoop()
         }
-
-        sseClient.start(baseURL: serverURL, key: activeKey, deviceId: deviceId)
-        await refreshStateWithBackupSync()
-        await loadSounds(preloadFiles: true)
-        await loadGifts(forceRefresh: false)
+        if allGifts.isEmpty {
+            Task { await loadGifts(forceRefresh: false) }
+        }
     }
 
     func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
-        case .active:
-            if isAuthenticated && !activeKey.isEmpty {
-                sseClient.reconnectIfNeeded()
-                Task {
-                    await refreshStateSilently()
-                }
-            }
         case .inactive, .background:
             if isAuthenticated && !activeKey.isEmpty {
                 saveLocalSnapshot()
+            }
+        case .active:
+            if isAuthenticated {
+                updateClockDisplayAndPiP()
             }
         @unknown default:
             break
         }
     }
 
-    // MARK: - Persistence Per Key
-    private func restoreLocalSnapshotIfPresent(forKey key: String) {
-        guard let backup = store.load(forKey: key) else { return }
-        usernameInput = backup.username
-        defaultSeconds = backup.defaultSeconds
-        allowNegative = backup.allowNegative
-        rules = backup.rules
-        interactions = backup.interactions
-        if let savedSounds = backup.sounds, !savedSounds.isEmpty {
-            sounds = savedSounds
-        }
-
-        var rem = backup.remainingMs
-        if backup.running {
-            rem -= max(0, Date().timeIntervalSince1970 * 1000.0 - backup.syncedAt)
-            if !backup.allowNegative && rem <= 0 {
-                rem = 60_000 - ((-rem).truncatingRemainder(dividingBy: 60_000))
+    // MARK: - Per-Key Workspace Persistence
+    private func loadWorkspaceForKey(_ key: String) {
+        if let backup = store.load(forKey: key) {
+            usernameInput = backup.username
+            tiktokState = TikTokState(status: "disconnected", username: backup.username, roomId: "", viewerCount: 0, error: "")
+            defaultSeconds = max(1, backup.defaultSeconds)
+            allowNegative = backup.allowNegative
+            rules = backup.rules
+            interactions = backup.interactions
+            customSounds = backup.customSounds ?? []
+            sounds = store.builtInSounds() + customSounds
+            if let cached = backup.cachedGifts, !cached.isEmpty {
+                allGifts = cached
             }
-        } else if !backup.allowNegative && rem < 0 {
-            rem = 0
+
+            var rem = backup.remainingMs
+            if backup.running {
+                rem -= max(0, Date().timeIntervalSince1970 * 1000.0 - backup.syncedAt)
+                if !backup.allowNegative && rem <= 0 {
+                    rem = floorMs - ((-rem).truncatingRemainder(dividingBy: floorMs))
+                }
+            } else if !backup.allowNegative && rem < 0 {
+                rem = 0
+            }
+            baseRemainingMs = rem
+            baseSyncedAt = Date().timeIntervalSince1970
+            isRunning = backup.running
+            activeEffect = backup.lastEffect
+        } else {
+            usernameInput = ""
+            tiktokState = .empty
+            defaultSeconds = 3600
+            allowNegative = false
+            rules = []
+            interactions = .default
+            customSounds = []
+            sounds = store.builtInSounds()
+            baseRemainingMs = 3_600_000
+            baseSyncedAt = Date().timeIntervalSince1970
+            isRunning = false
+            activeEffect = nil
+            saveLocalSnapshot()
         }
-        baseRemainingMs = rem
-        baseSyncedAt = Date().timeIntervalSince1970
-        isRunning = backup.running
         updateClockDisplayAndPiP()
     }
 
     func saveLocalSnapshot() {
-        guard isAuthenticated, !activeKey.isEmpty else { return }
+        guard !activeKey.isEmpty else { return }
         let snap = LocalWorkspaceBackup(
             key: activeKey,
             savedAt: Date().timeIntervalSince1970 * 1000.0,
@@ -247,71 +288,13 @@ final class AppViewModel: ObservableObject {
             running: isRunning,
             syncedAt: Date().timeIntervalSince1970 * 1000.0,
             lastEffect: activeEffect,
-            sounds: sounds
+            customSounds: customSounds,
+            cachedGifts: allGifts.isEmpty ? nil : allGifts
         )
         store.save(snap, forKey: activeKey)
     }
 
-    private func refreshStateWithBackupSync() async {
-        do {
-            var st = try await APIClient.shared.fetchState(baseURL: serverURL, key: activeKey, deviceId: deviceId)
-            if !initialSyncDone {
-                initialSyncDone = true
-                let serverLooksEmpty = st.rules.isEmpty && st.tiktok.username.isEmpty && st.timer.defaultSeconds == 3600
-                if serverLooksEmpty, let backup = store.load(forKey: activeKey) {
-                    let backupHasData = !backup.rules.isEmpty || !backup.username.isEmpty || backup.defaultSeconds != 3600 || backup.interactions != .default
-                    if backupHasData {
-                        if let synced = try? await APIClient.shared.syncWorkspace(baseURL: serverURL, key: activeKey, deviceId: deviceId, backup: backup) {
-                            st = synced
-                        }
-                    }
-                }
-            }
-            applyWorkspaceState(st)
-        } catch let err as APIError {
-            if case .authError(let msg) = err {
-                handleAuthInvalidated(message: msg)
-            }
-        } catch {}
-    }
-
-    func refreshStateSilently() async {
-        guard isAuthenticated, !activeKey.isEmpty else { return }
-        do {
-            let st = try await APIClient.shared.fetchState(baseURL: serverURL, key: activeKey, deviceId: deviceId)
-            applyWorkspaceState(st)
-        } catch let err as APIError {
-            if case .authError(let msg) = err {
-                handleAuthInvalidated(message: msg)
-            }
-        } catch {}
-    }
-
-    private func applyWorkspaceState(_ st: WorkspaceState) {
-        baseRemainingMs = st.timer.remainingMs
-        baseSyncedAt = Date().timeIntervalSince1970
-        isRunning = st.timer.running
-        allowNegative = st.timer.allowNegative
-        defaultSeconds = st.timer.defaultSeconds
-        tiktokState = st.tiktok
-        if !st.tiktok.username.isEmpty && usernameInput.isEmpty {
-            usernameInput = st.tiktok.username
-        }
-        rules = st.rules
-        interactions = st.interactions
-
-        if let eff = st.timer.lastEffect, eff.at > lastEffectAtMs {
-            lastEffectAtMs = eff.at
-            activeEffect = eff
-            lastActiveEffectTimestamp = Date().timeIntervalSince1970
-            effectSequence += 1
-        }
-
-        updateClockDisplayAndPiP()
-        saveLocalSnapshot()
-    }
-
-    // MARK: - Clock Loop & PiP Sync
+    // MARK: - Clock Logic (60s Floor & Bounce/Shake Effects)
     private func startLocalClockLoop() {
         tickTimer?.invalidate()
         tickTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -326,7 +309,7 @@ final class AppViewModel: ObservableObject {
         if isRunning {
             rem -= max(0, (Date().timeIntervalSince1970 - baseSyncedAt) * 1000.0)
             if !allowNegative && rem <= 0 {
-                rem = 60_000 - ((-rem).truncatingRemainder(dividingBy: 60_000))
+                rem = floorMs - ((-rem).truncatingRemainder(dividingBy: floorMs))
             }
         } else if !allowNegative && rem < 0 {
             rem = 0
@@ -334,8 +317,25 @@ final class AppViewModel: ObservableObject {
         return rem
     }
 
+    private func commitClockSnapshot() {
+        let nowVal = currentRemainingMs()
+        baseRemainingMs = nowVal
+        baseSyncedAt = Date().timeIntervalSince1970
+    }
+
     private func updateClockDisplayAndPiP() {
         let now = Date().timeIntervalSince1970
+
+        if isRunning && !allowNegative {
+            let raw = baseRemainingMs - max(0, (now - baseSyncedAt) * 1000.0)
+            if raw <= 0 {
+                baseRemainingMs = floorMs - ((-raw).truncatingRemainder(dividingBy: floorMs))
+                baseSyncedAt = now
+                triggerVisualEffect(kind: "floor60", deltaText: "↺ 00:01:00", label: "Tự quay lại 60s")
+                saveLocalSnapshot()
+            }
+        }
+
         if activeEffect != nil && (now - lastActiveEffectTimestamp) >= 1.25 {
             activeEffect = nil
         }
@@ -354,118 +354,147 @@ final class AppViewModel: ObservableObject {
         pipController.updateSnapshot(snap)
     }
 
-    // MARK: - SSE Handler
-    private func handleSSEEvent(name: String, data: Data) {
-        let decoder = JSONDecoder()
-        if name == "state" {
-            if let st = try? decoder.decode(WorkspaceState.self, from: data) {
-                applyWorkspaceState(st)
-            }
-        } else if name == "audio_enqueue" {
-            if let payload = try? decoder.decode(AudioEnqueuePayload.self, from: data) {
-                Task {
-                    await playSoundPayload(payload)
-                }
-            }
-        } else if name == "audio_clear" || name == "tiktok_session_reset" {
-            fifoPlayer.clearQueue()
-        }
+    private func triggerVisualEffect(kind: String, deltaText: String, label: String) {
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        activeEffect = TimerEffect(kind: kind, deltaText: deltaText, at: nowMs, label: label)
+        lastActiveEffectTimestamp = Date().timeIntervalSince1970
+        effectSequence += 1
     }
 
-    private func playSoundPayload(_ payload: AudioEnqueuePayload) async {
-        let soundId = payload.soundId ?? URL(string: payload.url)?.lastPathComponent ?? ""
-        guard !soundId.isEmpty, let url = await ensureSoundCached(soundId: soundId, urlPath: payload.url) else {
+    private func applyTriggerAction(_ action: WindXEventEngine.TriggerAction, allowWhilePaused: Bool) {
+        if !allowWhilePaused && !isRunning {
             return
         }
-        fifoPlayer.enqueue(url: url, count: payload.count)
-    }
+        commitClockSnapshot()
+        guard action.deltaSeconds != 0 else { return }
 
-    private func ensureSoundCached(soundId: String, urlPath: String) async -> URL? {
-        guard !activeKey.isEmpty else { return nil }
-        let localURL = store.cachedSoundURL(soundId: soundId, forKey: activeKey)
-        if FileManager.default.fileExists(atPath: localURL.path) {
-            return localURL
+        var kind = action.deltaSeconds > 0 ? "plus" : "minus"
+        var deltaText = TimeFormatting.formatSignedSeconds(action.deltaSeconds)
+
+        if action.deltaSeconds < 0 && !allowNegative {
+            let nextMs = baseRemainingMs + Double(action.deltaSeconds) * 1000.0
+            if baseRemainingMs <= floorMs || nextMs < floorMs {
+                baseRemainingMs = floorMs
+                kind = "floor60"
+                deltaText = "↺ 00:01:00"
+            } else {
+                baseRemainingMs = nextMs
+            }
+        } else {
+            baseRemainingMs += Double(action.deltaSeconds) * 1000.0
         }
-        let targetPath = urlPath.isEmpty ? "/api/sounds/file/\(soundId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? soundId)" : urlPath
-        guard let data = try? await APIClient.shared.downloadData(baseURL: serverURL, pathOrURL: targetPath, key: activeKey, deviceId: deviceId) else {
-            return nil
+
+        baseSyncedAt = Date().timeIntervalSince1970
+        triggerVisualEffect(kind: kind, deltaText: deltaText, label: action.kindLabel)
+
+        if !action.soundId.isEmpty && action.repeatTimes > 0,
+           let url = store.resolveSoundURL(soundId: action.soundId, customSounds: customSounds, forKey: activeKey) {
+            fifoPlayer.enqueue(url: url, count: action.repeatTimes)
         }
-        return store.saveSoundData(data, soundId: soundId, forKey: activeKey)
+
+        updateClockDisplayAndPiP()
+        saveLocalSnapshot()
     }
 
     // MARK: - User Actions
-    func toggleTimer() async {
-        await setTimerRunning(!isRunning)
+    func toggleTimer() {
+        setTimerRunning(!isRunning)
     }
 
-    func setTimerRunning(_ running: Bool) async {
-        let action = running ? "start" : "pause"
-        do {
-            let st = try await APIClient.shared.timerControl(baseURL: serverURL, key: activeKey, deviceId: deviceId, action: action)
-            applyWorkspaceState(st)
-        } catch {
-            showToast(error.localizedDescription)
+    func setTimerRunning(_ running: Bool) {
+        if running {
+            if !isRunning {
+                baseSyncedAt = Date().timeIntervalSince1970
+                isRunning = true
+            }
+        } else {
+            commitClockSnapshot()
+            isRunning = false
         }
+        updateClockDisplayAndPiP()
+        saveLocalSnapshot()
     }
 
-    func resetTimer() async {
-        do {
-            let st = try await APIClient.shared.timerControl(baseURL: serverURL, key: activeKey, deviceId: deviceId, action: "reset")
-            applyWorkspaceState(st)
-            showToast("Đã đặt lại đồng hồ")
-        } catch {
-            showToast(error.localizedDescription)
-        }
+    func resetTimer() {
+        baseRemainingMs = defaultSeconds * 1000.0
+        baseSyncedAt = Date().timeIntervalSince1970
+        isRunning = false
+        activeEffect = nil
+        fifoPlayer.clearQueue()
+        updateClockDisplayAndPiP()
+        saveLocalSnapshot()
+        showToast("Đã đặt lại đồng hồ")
     }
 
-    func setTimer(seconds: Int, saveDefault: Bool) async {
-        do {
-            let st = try await APIClient.shared.timerControl(baseURL: serverURL, key: activeKey, deviceId: deviceId, action: "set", seconds: max(1, seconds), saveDefault: saveDefault)
-            applyWorkspaceState(st)
-            showToast("Đã đặt giờ mới")
-        } catch {
-            showToast(error.localizedDescription)
+    func setTimer(seconds: Int, saveDefault: Bool) {
+        let clamped = allowNegative ? seconds : max(1, seconds)
+        baseRemainingMs = Double(clamped) * 1000.0
+        baseSyncedAt = Date().timeIntervalSince1970
+        if saveDefault {
+            defaultSeconds = Double(max(1, clamped))
         }
+        updateClockDisplayAndPiP()
+        saveLocalSnapshot()
+        showToast("Đã đặt giờ mới")
     }
 
     func connectTikTok() async {
-        let cleaned = usernameInput.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "^@+", with: "", options: .regularExpression)
+        let cleaned = usernameInput
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^@+", with: "", options: .regularExpression)
         guard !cleaned.isEmpty else {
             showToast("Hãy nhập ID TikTok trước")
             return
         }
         usernameInput = cleaned
         isConnectingTikTok = true
-        defer { isConnectingTikTok = false }
+        tiktokState = TikTokState(status: "connecting", username: cleaned, roomId: "", viewerCount: 0, error: "")
+        saveLocalSnapshot()
 
         do {
-            let st = try await APIClient.shared.connectTikTok(baseURL: serverURL, key: activeKey, deviceId: deviceId, username: cleaned)
-            tiktokState = st
+            let roomId = try await liveClient.connect(rawUsername: cleaned)
+            windxEngine.resetSession(connectedAtMs: Date().timeIntervalSince1970 * 1000.0)
+            tiktokState = TikTokState(status: "connected", username: cleaned, roomId: roomId, viewerCount: 0, error: "")
+            isConnectingTikTok = false
             saveLocalSnapshot()
             showToast("Đã kết nối @\(cleaned)")
         } catch {
+            tiktokState = TikTokState(status: "error", username: cleaned, roomId: "", viewerCount: 0, error: error.localizedDescription)
+            isConnectingTikTok = false
+            saveLocalSnapshot()
             showToast(error.localizedDescription)
         }
     }
 
-    func disconnectTikTok() async {
-        do {
-            let st = try await APIClient.shared.disconnectTikTok(baseURL: serverURL, key: activeKey, deviceId: deviceId)
-            tiktokState = st
-            saveLocalSnapshot()
-        } catch {
-            showToast(error.localizedDescription)
-        }
+    func disconnectTikTok() {
+        liveClient.disconnect(reason: nil)
+        windxEngine.resetSession(connectedAtMs: 0)
+        tiktokState = TikTokState(status: "disconnected", username: usernameInput, roomId: "", viewerCount: 0, error: "")
+        saveLocalSnapshot()
+    }
+
+    private func handleLiveEndedOrDisconnected(reason: String) {
+        windxEngine.resetSession(connectedAtMs: 0)
+        tiktokState.status = "error"
+        tiktokState.roomId = ""
+        tiktokState.viewerCount = 0
+        tiktokState.error = reason
+        isConnectingTikTok = false
+        saveLocalSnapshot()
     }
 
     func loadGifts(forceRefresh: Bool) async {
+        if !forceRefresh && !allGifts.isEmpty {
+            return
+        }
         isLoadingGifts = true
         giftsError = ""
         defer { isLoadingGifts = false }
 
         do {
-            let list = try await APIClient.shared.fetchGifts(baseURL: serverURL, key: activeKey, deviceId: deviceId, refresh: forceRefresh)
+            let list = try await liveClient.fetchAvailableGifts()
             allGifts = list
+            saveLocalSnapshot()
             if forceRefresh {
                 showToast("Đã tải \(list.count) quà tặng TikTok")
             }
@@ -474,125 +503,107 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func loadSounds(preloadFiles: Bool) async {
-        do {
-            let list = try await APIClient.shared.fetchSounds(baseURL: serverURL, key: activeKey, deviceId: deviceId)
-            sounds = list
-            saveLocalSnapshot()
-            if preloadFiles {
-                for item in list {
-                    _ = await ensureSoundCached(soundId: item.id, urlPath: item.url)
-                }
-            }
-        } catch {}
-    }
-
-    func previewSound(soundId: String) async {
-        guard !soundId.isEmpty, let item = sounds.first(where: { $0.id == soundId }) else {
+    func previewSound(soundId: String) {
+        guard !soundId.isEmpty,
+              let url = store.resolveSoundURL(soundId: soundId, customSounds: customSounds, forKey: activeKey) else {
             showToast("Chưa chọn âm thanh")
             return
         }
-        if let localURL = await ensureSoundCached(soundId: item.id, urlPath: item.url) {
-            fifoPlayer.enqueue(url: localURL, count: 1)
-        } else {
-            showToast("Không phát được âm thanh")
-        }
+        fifoPlayer.enqueue(url: url, count: 1)
     }
 
-    func uploadAudioFile(fileName: String, data: Data) async -> SoundItem? {
-        if data.count > 5 * 1024 * 1024 {
-            showToast("File âm thanh tối đa 5 MB")
+    func importAudioFile(fileName: String, data: Data) -> SoundItem? {
+        if data.count > 10 * 1024 * 1024 {
+            showToast("File âm thanh tối đa 10 MB")
             return nil
         }
-        do {
-            let res = try await APIClient.shared.uploadSound(baseURL: serverURL, key: activeKey, deviceId: deviceId, fileName: fileName, data: data)
-            if let list = res.sounds {
-                sounds = list
-            }
-            if let uploaded = res.sound {
-                _ = store.saveSoundData(data, soundId: uploaded.id, forKey: activeKey)
-                saveLocalSnapshot()
-                showToast("Đã tải âm thanh lên thành công")
-                return uploaded
-            }
-        } catch {
-            showToast(error.localizedDescription)
+        guard let item = store.importCustomSound(originalName: fileName, data: data, forKey: activeKey) else {
+            showToast("Không lưu được file âm thanh này")
+            return nil
         }
-        return nil
+        customSounds.append(item)
+        sounds = store.builtInSounds() + customSounds
+        saveLocalSnapshot()
+        showToast("Đã thêm âm thanh: \(item.name)")
+        return item
     }
 
-    func saveGiftRule(_ rule: GiftRule) async {
-        do {
-            let updated = try await APIClient.shared.saveGiftRule(baseURL: serverURL, key: activeKey, deviceId: deviceId, rule: rule)
-            rules = updated
-            saveLocalSnapshot()
-            showToast("Đã lưu: \(rule.giftName)")
-        } catch {
-            showToast(error.localizedDescription)
+    func saveGiftRule(_ rule: GiftRule) {
+        if let idx = rules.firstIndex(where: { $0.giftId == rule.giftId }) {
+            rules[idx] = rule
+        } else {
+            rules.append(rule)
         }
+        saveLocalSnapshot()
+        showToast("Đã lưu: \(rule.giftName)")
     }
 
-    func deleteGiftRule(giftId: Int) async {
-        do {
-            let updated = try await APIClient.shared.deleteGiftRule(baseURL: serverURL, key: activeKey, deviceId: deviceId, giftId: giftId)
-            rules = updated
-            saveLocalSnapshot()
-        } catch {
-            showToast(error.localizedDescription)
-        }
+    func deleteGiftRule(giftId: Int) {
+        rules.removeAll { $0.giftId == giftId }
+        saveLocalSnapshot()
     }
 
-    func saveLikeConfig(_ cfg: LikeConfig) async {
-        do {
-            let updated = try await APIClient.shared.saveInteractions(baseURL: serverURL, key: activeKey, deviceId: deviceId, like: cfg)
-            interactions = updated
-            saveLocalSnapshot()
-            showToast("Đã lưu cài đặt Tap Tim")
-        } catch {
-            showToast(error.localizedDescription)
-        }
+    func saveLikeConfig(_ cfg: LikeConfig) {
+        interactions.like = cfg
+        saveLocalSnapshot()
+        showToast("Đã lưu cài đặt Tap Tim")
     }
 
-    func saveFollowConfig(_ cfg: FollowConfig) async {
-        do {
-            let updated = try await APIClient.shared.saveInteractions(baseURL: serverURL, key: activeKey, deviceId: deviceId, follow: cfg)
-            interactions = updated
-            saveLocalSnapshot()
-            showToast("Đã lưu cài đặt Follow")
-        } catch {
-            showToast(error.localizedDescription)
-        }
+    func saveFollowConfig(_ cfg: FollowConfig) {
+        interactions.follow = cfg
+        saveLocalSnapshot()
+        showToast("Đã lưu cài đặt Follow")
     }
 
-    func saveShareConfig(_ cfg: ShareConfig) async {
-        do {
-            let updated = try await APIClient.shared.saveInteractions(baseURL: serverURL, key: activeKey, deviceId: deviceId, share: cfg)
-            interactions = updated
-            saveLocalSnapshot()
-            showToast("Đã lưu cài đặt Share")
-        } catch {
-            showToast(error.localizedDescription)
+    func saveShareConfig(_ cfg: ShareConfig) {
+        interactions.share = cfg
+        saveLocalSnapshot()
+        showToast("Đã lưu cài đặt Share")
+    }
+
+    // MARK: - Local Event Simulators (Test nút)
+    func sendTestGift(rule: GiftRule) {
+        var meta = ProtoGiftMeta()
+        meta.id = rule.giftId
+        meta.name = rule.giftName
+        meta.diamondCount = rule.diamondCount
+        var ev = ProtoGiftEvent()
+        ev.giftId = rule.giftId
+        ev.repeatCount = 1
+        ev.gift = meta
+        ev.user = ProtoUser(id: "test_user", nickname: "Test", displayId: "test_user", secUid: "")
+
+        if let action = windxEngine.processGift(event: ev, isSimulated: true, isTimerRunning: isRunning, rules: rules, catalog: allGifts) {
+            applyTriggerAction(action, allowWhilePaused: true)
         }
     }
 
-    func sendTestEvent(type: String, giftId: Int? = nil, count: Int? = nil, likeCount: Int? = nil, toastMsg: String? = nil) async {
-        do {
-            try await APIClient.shared.sendTestEvent(baseURL: serverURL, key: activeKey, deviceId: deviceId, type: type, giftId: giftId, count: count, likeCount: likeCount)
-            if let toastMsg = toastMsg {
-                showToast(toastMsg)
-            }
-        } catch {
-            showToast(error.localizedDescription)
+    func sendTestLike() {
+        var ev = ProtoLikeEvent()
+        ev.count = 12
+        ev.user = ProtoUser(id: "test_liker", nickname: "TestLiker", displayId: "test_liker", secUid: "")
+        if let action = windxEngine.processLike(event: ev, isSimulated: true, isTimerRunning: isRunning, config: interactions.like) {
+            applyTriggerAction(action, allowWhilePaused: true)
+            showToast("Đã test 12 Tap Tim")
+        } else {
+            showToast("Đã tích lũy 12 Tap Tim (chưa đủ mốc)")
         }
     }
 
-    func giftImageURL(for rawIcon: String, useProxy: Bool) -> URL? {
-        guard !rawIcon.isEmpty else { return nil }
-        if !useProxy {
-            return URL(string: rawIcon)
+    func sendTestFollow() {
+        let testUser = ProtoUser(id: "test_follower_\(Int.random(in: 100...999))", nickname: "Test", displayId: "test_follower_\(Int.random(in: 100...999))", secUid: "")
+        if let action = windxEngine.processFollow(user: testUser, common: nil, isSimulated: true, isTimerRunning: isRunning, config: interactions.follow) {
+            applyTriggerAction(action, allowWhilePaused: true)
+            showToast("Đã test Follow")
         }
-        let encoded = rawIcon.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rawIcon
-        return try? APIClient.shared.makeURL(baseURL: serverURL, path: "/api/gift-img?u=\(encoded)")
+    }
+
+    func sendTestShare() {
+        let testUser = ProtoUser(id: "test_sharer_\(Int.random(in: 100...999))", nickname: "Test", displayId: "test_sharer_\(Int.random(in: 100...999))", secUid: "")
+        windxEngine.scheduleShare(user: testUser, common: nil, isSimulated: true, isTimerRunning: isRunning, config: interactions.share) { [weak self] action in
+            self?.applyTriggerAction(action, allowWhilePaused: true)
+        }
+        showToast("Đã test Share")
     }
 
     func showToast(_ msg: String) {

@@ -15,6 +15,45 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Inject hidden secrets
+        env:
+          EULER_API_KEY: ${{ secrets.EULER_API_KEY }}
+          FIREBASE_DB_URL: ${{ secrets.FIREBASE_DB_URL }}
+        run: |
+          python3 - <<'PY'
+          import os, secrets
+
+          mask = secrets.randbelow(250) + 1
+          euler = os.environ.get("EULER_API_KEY", "").strip()
+          fb = os.environ.get("FIREBASE_DB_URL", "").strip()
+
+          def encode_bytes(text):
+              raw = text.encode("utf-8")
+              return ", ".join(str(b ^ mask) for b in raw)
+
+          swift = f'''import Foundation
+
+          enum RuntimeSecrets {{
+              private static let xorMask: UInt8 = {mask}
+              private static let eulerKeyObfuscated: [UInt8] = [{encode_bytes(euler)}]
+              private static let firebaseUrlObfuscated: [UInt8] = [{encode_bytes(fb)}]
+
+              static var eulerApiKey: String {{
+                  let bytes = eulerKeyObfuscated.map {{ $0 ^ xorMask }}
+                  return String(bytes: bytes, encoding: .utf8) ?? ""
+              }}
+
+              static var firebaseDbURL: String {{
+                  let bytes = firebaseUrlObfuscated.map {{ $0 ^ xorMask }}
+                  return String(bytes: bytes, encoding: .utf8) ?? ""
+              }}
+          }}
+          '''
+          with open("TikTokTimer/Services/RuntimeSecrets.swift", "w", encoding="utf-8") as f:
+              f.write(swift)
+          print(f"Injected secrets cleanly: EULER_KEY_LEN={len(euler)} FIREBASE_LEN={len(fb)}")
+          PY
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
