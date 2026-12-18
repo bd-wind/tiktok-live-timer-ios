@@ -10,7 +10,7 @@ struct ContentView: View {
 
             // Khung Video Layer ẩn tinh tế giúp iOS AVPictureInPictureController luôn sẵn sàng mở PiP 1 chạm
             SampleBufferHostView(view: vm.pipController.containerView)
-                .frame(width: 160, height: 90)
+                .frame(width: 160, height: 130)
                 .opacity(0.01)
                 .allowsHitTesting(false)
 

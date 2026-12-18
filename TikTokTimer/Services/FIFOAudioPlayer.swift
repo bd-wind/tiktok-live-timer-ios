@@ -62,7 +62,13 @@ final class FIFOAudioPlayer: NSObject, AVAudioPlayerDelegate {
         }
 
         do {
-            let newPlayer = try AVAudioPlayer(contentsOf: nextURL)
+            let newPlayer: AVAudioPlayer
+            do {
+                newPlayer = try AVAudioPlayer(contentsOf: nextURL)
+            } catch {
+                let raw = try Data(contentsOf: nextURL)
+                newPlayer = try AVAudioPlayer(data: raw)
+            }
             newPlayer.delegate = self
             newPlayer.volume = 1.0
             newPlayer.prepareToPlay()

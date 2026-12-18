@@ -8,6 +8,7 @@ struct MainView: View {
     @State private var showSettingsSheet = false
     @State private var showSetTimerSheet = false
     @State private var showAccountSheet = false
+    @State private var showChatHistorySheet = false
 
     @State private var setHoursStr = "1"
     @State private var setMinutesStr = "0"
@@ -30,17 +31,17 @@ struct MainView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            VStack(spacing: 14) {
                 // Top Bar
                 HStack(spacing: 10) {
                     Image("BrandLogo")
                         .resizable()
                         .scaledToFill()
-                        .frame(width: 32, height: 32)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                     Text("TikTok Timer")
-                        .font(.system(size: 18, weight: .heavy))
+                        .font(.system(size: 19, weight: .heavy))
                         .foregroundColor(.white)
 
                     Spacer()
@@ -54,7 +55,7 @@ struct MainView: View {
                             .foregroundColor(Color.white.opacity(0.75))
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 6)
                     .background(Color.white.opacity(0.08))
                     .clipShape(RoundedRectangle(cornerRadius: 99, style: .continuous))
 
@@ -62,7 +63,7 @@ struct MainView: View {
                         showAccountSheet = true
                     } label: {
                         Image(systemName: "person.badge.key.fill")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(Color.white.opacity(0.82))
                             .padding(8)
                             .background(Color.white.opacity(0.08))
@@ -71,28 +72,24 @@ struct MainView: View {
                 }
                 .padding(.top, 4)
 
-                // Khung Đồng Hồ Thu Gọn + Dàn Quà Đã Setup Cân Đối Phía Trên
-                VStack(spacing: 10) {
-                    if !vm.rules.isEmpty {
-                        setupGiftsHeaderView
-                    }
-
+                // Khung Đồng Hồ Gọn Sạch (Quà + Chat + Mắt xem/Tym hiển thị hết trong PiP)
+                VStack(spacing: 14) {
                     ZStack(alignment: .top) {
                         if let eff = vm.activeEffect {
                             Text(eff.deltaText)
-                                .font(.system(size: 16, weight: .heavy, design: .monospaced))
+                                .font(.system(size: 18, weight: .heavy, design: .monospaced))
                                 .foregroundColor(eff.kind == "plus" ? cyan : (eff.kind == "floor60" ? .orange : pink))
-                                .offset(y: -2)
+                                .offset(y: -4)
                                 .transition(.opacity)
                         }
 
                         Text(vm.clockText)
-                            .font(.system(size: 38, weight: .heavy, design: .monospaced))
+                            .font(.system(size: 46, weight: .heavy, design: .monospaced))
                             .foregroundColor(clockForegroundColor)
                             .scaleEffect(bounceScale)
                             .offset(x: shakeX)
-                            .padding(.top, vm.activeEffect == nil ? 4 : 16)
-                            .padding(.bottom, 2)
+                            .padding(.top, 16)
+                            .padding(.bottom, 4)
                     }
 
                     HStack(spacing: 8) {
@@ -103,7 +100,7 @@ struct MainView: View {
                                 .font(.subheadline.weight(.heavy))
                                 .foregroundColor(vm.isRunning ? .black : .white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 12)
                                 .background(vm.isRunning ? Color.orange : Color(red: 22.0/255.0, green: 163.0/255.0, blue: 74.0/255.0))
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
@@ -115,7 +112,7 @@ struct MainView: View {
                                 .font(.subheadline.weight(.bold))
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 12)
                                 .background(Color.white.opacity(0.11))
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
@@ -127,13 +124,13 @@ struct MainView: View {
                                 .font(.subheadline.weight(.bold))
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 12)
                                 .background(Color.white.opacity(0.11))
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
                 }
-                .padding(14)
+                .padding(18)
                 .background(cardBg)
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -144,11 +141,8 @@ struct MainView: View {
                     runEffectAnimation()
                 }
 
-                // Khung Chat / Quà / Follow / Share / Vào Phòng + Thống Kê Mắt Xem & Tym
-                liveFeedCardView
-
-                // Khung Kết nối TikTok Live + Mở PiP
-                VStack(alignment: .leading, spacing: 11) {
+                // Khung Kết nối TikTok Live + Mở PiP ngay bên dưới
+                VStack(alignment: .leading, spacing: 12) {
                     Text("Kết nối TikTok Live")
                         .font(.subheadline.weight(.bold))
                         .foregroundColor(Color.white.opacity(0.75))
@@ -163,7 +157,7 @@ struct MainView: View {
                             .foregroundColor(.white)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 11)
                     .background(inputBg)
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -179,7 +173,7 @@ struct MainView: View {
                                 .font(.subheadline.weight(.heavy))
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
+                                .padding(.vertical, 12)
                                 .background(
                                     LinearGradient(colors: [cyan, pink], startPoint: .leading, endPoint: .trailing)
                                 )
@@ -195,7 +189,7 @@ struct MainView: View {
                                     .font(.subheadline.weight(.bold))
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 16)
-                                    .padding(.vertical, 11)
+                                    .padding(.vertical, 12)
                                     .background(Color.white.opacity(0.12))
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
@@ -217,7 +211,7 @@ struct MainView: View {
                         }
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
+                        .padding(.vertical, 14)
                         .background(
                             LinearGradient(
                                 colors: pip.isPiPActive
@@ -230,11 +224,30 @@ struct MainView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
 
-                    Text("PiP: \(pip.pipStatusText)")
-                        .font(.caption)
-                        .foregroundColor(Color.white.opacity(0.55))
+                    HStack {
+                        Text("PiP: \(pip.pipStatusText)")
+                            .font(.caption)
+                            .foregroundColor(Color.white.opacity(0.55))
+
+                        Spacer()
+
+                        Button {
+                            showChatHistorySheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "text.bubble.fill")
+                                Text("Lịch sử chat (\(vm.liveFeed.count))")
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(cyan)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 99, style: .continuous))
+                        }
+                    }
                 }
-                .padding(14)
+                .padding(16)
                 .background(cardBg)
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -256,7 +269,7 @@ struct MainView: View {
                     }
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 15)
                     .background(cardBg)
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -265,7 +278,7 @@ struct MainView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.interactively)
@@ -278,287 +291,167 @@ struct MainView: View {
         .sheet(isPresented: $showAccountSheet) {
             accountInfoModalView
         }
-    }
-
-    // MARK: - Balanced Setup Gifts Above Main Clock
-    @ViewBuilder
-    private var setupGiftsHeaderView: some View {
-        let rows = GiftGridLayout.splitIntoRows(vm.rules)
-        let maxCols = max(1, rows.map(\.count).max() ?? 1)
-        let usable = max(240.0, UIScreen.main.bounds.width - 64.0)
-        let slotWidth = min(66.0, usable / CGFloat(maxCols))
-        let iconSize: CGFloat = rows.count == 1 ? 38.0 : (rows.count == 2 ? 32.0 : 28.0)
-        let labelSize: CGFloat = rows.count == 1 ? 14.0 : 12.0
-
-        VStack(spacing: 6) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 0) {
-                    ForEach(row) { rule in
-                        let fallbacks = vm.allGifts.first(where: { $0.id == rule.giftId })?.iconUrls ?? []
-                        let badgeText = TimeFormatting.formatCompactRuleDelta(rule.deltaSeconds)
-                        VStack(spacing: 2) {
-                            CachedGiftIconView(
-                                cache: imageCache,
-                                url: rule.giftIcon,
-                                fallbacks: fallbacks,
-                                size: iconSize
-                            )
-                            Text(badgeText)
-                                .font(FontHelper.luckiestGuySwiftUIFont(size: labelSize))
-                                .foregroundColor(rule.deltaSeconds >= 0 ? cyan : pink)
-                                .shadow(color: .black, radius: 0, x: 1, y: 1)
-                                .shadow(color: .black, radius: 1, x: -1, y: -1)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                        }
-                        .frame(width: slotWidth)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-            }
+        .sheet(isPresented: $showChatHistorySheet) {
+            chatHistoryModalView
         }
-        .padding(.vertical, 2)
     }
 
-    // MARK: - Live Chat, Events & Stats Box
-    private var liveFeedCardView: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(vm.tiktokState.status == "connected" ? Color.green : (vm.tiktokState.status == "connecting" ? Color.orange : Color.gray))
-                    .frame(width: 8, height: 8)
-
-                Text(vm.tiktokState.username.isEmpty ? "Luồng LIVE" : "LIVE @\(vm.tiktokState.username)")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer()
-
-                HStack(spacing: 4) {
-                    Image(systemName: "eye.fill")
-                        .font(.caption2.weight(.bold))
+    // MARK: - Lịch sử Chat & Sự Kiện (Kéo tay xem lại tin cũ)
+    private var chatHistoryModalView: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(vm.tiktokState.status == "connected" ? Color.green : Color.gray)
+                        .frame(width: 8, height: 8)
+                    Text(vm.tiktokState.username.isEmpty ? "Chưa kết nối LIVE" : "@\(vm.tiktokState.username)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Label(TimeFormatting.formatCount(vm.tiktokState.viewerCount), systemImage: "eye.fill")
+                        .font(.caption.monospacedDigit().weight(.bold))
                         .foregroundColor(cyan)
-                    Text(TimeFormatting.formatCount(vm.tiktokState.viewerCount))
-                        .font(.caption.monospacedDigit().weight(.heavy))
-                        .foregroundColor(.white)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Color.white.opacity(0.09))
-                .clipShape(RoundedRectangle(cornerRadius: 99, style: .continuous))
-
-                HStack(spacing: 4) {
-                    Image(systemName: "heart.fill")
-                        .font(.caption2.weight(.bold))
+                    Label(TimeFormatting.formatCount(vm.tiktokState.totalLikes), systemImage: "heart.fill")
+                        .font(.caption.monospacedDigit().weight(.bold))
                         .foregroundColor(pink)
-                    Text(TimeFormatting.formatCount(vm.tiktokState.totalLikes))
-                        .font(.caption.monospacedDigit().weight(.heavy))
-                        .foregroundColor(.white)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Color.white.opacity(0.09))
-                .clipShape(RoundedRectangle(cornerRadius: 99, style: .continuous))
-            }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
 
-            ScrollViewReader { proxy in
-                ZStack(alignment: .bottomTrailing) {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        if vm.liveFeed.isEmpty {
-                            VStack(spacing: 6) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.title3)
-                                    .foregroundColor(Color.white.opacity(0.28))
-                                Text(vm.tiktokState.status == "connected"
-                                     ? "Đang chờ bình luận, quà tặng, người vào phòng..."
-                                     : "Kết nối TikTok Live để xem chat, quà tặng và thống kê")
-                                    .font(.caption)
-                                    .foregroundColor(Color.white.opacity(0.45))
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 70)
-                            .padding(.horizontal, 16)
-                        } else {
-                            LazyVStack(alignment: .leading, spacing: 6) {
-                                ForEach(vm.liveFeed) { item in
-                                    liveFeedRow(item)
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            if vm.liveFeed.isEmpty {
+                                Text("Chưa có tin nhắn hoặc quà tặng nào trong phiên này.")
+                                    .font(.subheadline)
+                                    .foregroundColor(.gray)
+                                    .padding(.top, 80)
+                                    .padding(.horizontal, 20)
+                            } else {
+                                LazyVStack(alignment: .leading, spacing: 8) {
+                                    ForEach(vm.liveFeed) { item in
+                                        chatHistoryRow(item)
+                                    }
+                                    Color.clear
+                                        .frame(height: 1)
+                                        .id("HIST_BOTTOM")
+                                        .onAppear { isPinnedToBottom = true }
+                                        .onDisappear { isPinnedToBottom = false }
                                 }
-                                Color.clear
-                                    .frame(height: 1)
-                                    .id("FEED_BOTTOM")
-                                    .onAppear { isPinnedToBottom = true }
-                                    .onDisappear { isPinnedToBottom = false }
-                            }
-                            .padding(10)
-                        }
-                    }
-                    .frame(height: 245)
-                    .background(inputBg)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .onChange(of: vm.liveFeedVersion) { _ in
-                        if isPinnedToBottom {
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                proxy.scrollTo("FEED_BOTTOM", anchor: .bottom)
+                                .padding(14)
                             }
                         }
-                    }
+                        .onChange(of: vm.liveFeedVersion) { _ in
+                            if isPinnedToBottom {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    proxy.scrollTo("HIST_BOTTOM", anchor: .bottom)
+                                }
+                            }
+                        }
 
-                    if !isPinnedToBottom && !vm.liveFeed.isEmpty {
-                        Button {
-                            isPinnedToBottom = true
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                proxy.scrollTo("FEED_BOTTOM", anchor: .bottom)
+                        if !isPinnedToBottom && !vm.liveFeed.isEmpty {
+                            Button {
+                                isPinnedToBottom = true
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    proxy.scrollTo("HIST_BOTTOM", anchor: .bottom)
+                                }
+                            } label: {
+                                Label("Tin mới", systemImage: "arrow.down")
+                                    .font(.caption.weight(.heavy))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(cyan)
+                                    .clipShape(RoundedRectangle(cornerRadius: 99, style: .continuous))
+                                    .shadow(radius: 4)
                             }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.down")
-                                Text("Tin mới")
-                            }
-                            .font(.caption2.weight(.heavy))
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(cyan)
-                            .clipShape(RoundedRectangle(cornerRadius: 99, style: .continuous))
-                            .shadow(radius: 4)
+                            .padding(14)
                         }
-                        .padding(10)
                     }
+                }
+            }
+            .background(inputBg.ignoresSafeArea())
+            .navigationTitle("Lịch sử LIVE")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { showChatHistorySheet = false }
                 }
             }
         }
-        .padding(14)
-        .background(cardBg)
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.1), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .preferredColorScheme(.dark)
     }
 
     @ViewBuilder
-    private func liveFeedRow(_ item: LiveFeedItem) -> some View {
+    private func chatHistoryRow(_ item: LiveFeedItem) -> some View {
         switch item.kind {
         case .chat:
             (
                 Text(item.username + ": ")
-                    .font(.caption.weight(.bold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundColor(cyan)
                 +
                 Text(item.text)
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundColor(.white)
             )
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
 
         case .gift:
-            HStack(spacing: 6) {
-                CachedGiftIconView(cache: imageCache, url: item.giftIcon, fallbacks: [], size: 22)
-
+            HStack(spacing: 8) {
+                CachedGiftIconView(cache: imageCache, url: item.giftIcon, size: 24)
                 (
                     Text(item.username)
-                        .font(.caption.weight(.bold))
+                        .font(.subheadline.weight(.bold))
                         .foregroundColor(.yellow)
                     +
                     Text(" tặng \(item.giftName)")
-                        .font(.caption.weight(.semibold))
+                        .font(.subheadline)
                         .foregroundColor(.white)
                 )
-                .fixedSize(horizontal: false, vertical: true)
-
                 Spacer(minLength: 4)
-
                 Text("x\(item.giftCount)")
-                    .font(.caption.monospacedDigit().weight(.heavy))
+                    .font(.subheadline.monospacedDigit().weight(.heavy))
                     .foregroundColor(.yellow)
-
                 if !item.deltaBadge.isEmpty {
                     Text(item.deltaBadge)
-                        .font(FontHelper.luckiestGuySwiftUIFont(size: 12))
+                        .font(FontHelper.luckiestGuySwiftUIFont(size: 13))
                         .foregroundColor(item.deltaIsPositive ? cyan : pink)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.black.opacity(0.45))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                LinearGradient(
-                    colors: [pink.opacity(0.24), Color.purple.opacity(0.20)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.yellow.opacity(0.28), lineWidth: 1)
-            )
+            .padding(8)
+            .background(pink.opacity(0.2))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
         case .follow:
-            HStack(spacing: 5) {
-                Image(systemName: "person.badge.plus.fill")
-                    .font(.caption2.weight(.bold))
+            Label {
+                Text("\(item.username) \(item.text)")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundColor(pink)
-                (
-                    Text(item.username + " ")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(pink)
-                    +
-                    Text(item.text)
-                        .font(.caption)
-                        .foregroundColor(Color.white.opacity(0.9))
-                )
+            } icon: {
+                Image(systemName: "person.badge.plus.fill")
+                    .foregroundColor(pink)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
 
         case .share:
-            HStack(spacing: 5) {
-                Image(systemName: "arrowshape.turn.up.right.fill")
-                    .font(.caption2.weight(.bold))
+            Label {
+                Text("\(item.username) \(item.text)")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundColor(cyan)
-                (
-                    Text(item.username + " ")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(cyan)
-                    +
-                    Text(item.text)
-                        .font(.caption)
-                        .foregroundColor(Color.white.opacity(0.9))
-                )
+            } icon: {
+                Image(systemName: "arrowshape.turn.up.right.fill")
+                    .foregroundColor(cyan)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
 
         case .member:
-            HStack(spacing: 5) {
+            Label {
+                Text("\(item.username) \(item.text)")
+                    .font(.caption)
+                    .foregroundColor(Color.white.opacity(0.6))
+            } icon: {
                 Image(systemName: "sparkles")
-                    .font(.caption2)
                     .foregroundColor(Color.white.opacity(0.45))
-                (
-                    Text(item.username + " ")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(Color.white.opacity(0.72))
-                    +
-                    Text(item.text)
-                        .font(.caption)
-                        .foregroundColor(Color.white.opacity(0.5))
-                )
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1)
         }
     }
 
@@ -579,7 +472,9 @@ struct MainView: View {
     private var tiktokStatusLabel: String {
         switch vm.tiktokState.status {
         case "connected":
-            return "Đã kết nối LIVE @\(vm.tiktokState.username) (\(vm.tiktokState.viewerCount) xem)"
+            let v = TimeFormatting.formatCount(vm.tiktokState.viewerCount)
+            let l = TimeFormatting.formatCount(vm.tiktokState.totalLikes)
+            return "Đã kết nối LIVE @\(vm.tiktokState.username) (\(v) xem • \(l) tym)"
         case "connecting":
             return vm.tiktokState.error.isEmpty ? "Đang kết nối @\(vm.tiktokState.username)..." : vm.tiktokState.error
         case "error":
@@ -773,12 +668,11 @@ struct MainView: View {
 private struct CachedGiftIconView: View {
     @ObservedObject var cache: GiftImageCache
     let url: String
-    let fallbacks: [String]
     let size: CGFloat
 
     var body: some View {
         let _ = cache.revision
-        if let uiImg = cache.cachedImage(primaryUrl: url, fallbacks: fallbacks) {
+        if let uiImg = cache.cachedImage(primaryUrl: url) {
             Image(uiImage: uiImg)
                 .resizable()
                 .scaledToFit()

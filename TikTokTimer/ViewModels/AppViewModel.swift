@@ -93,6 +93,7 @@ final class AppViewModel: ObservableObject {
                         liveFeed[idx].deltaIsPositive = item.deltaIsPositive
                     }
                     liveFeedVersion += 1
+                    updateClockDisplayAndPiP()
                     return
                 }
             }
@@ -102,6 +103,7 @@ final class AppViewModel: ObservableObject {
             liveFeed.removeFirst(liveFeed.count - 250)
         }
         liveFeedVersion += 1
+        updateClockDisplayAndPiP()
     }
 
     private func findRuleForGiftFeed(giftId: Int, rawName: String, resolvedName: String) -> GiftRule? {
@@ -143,7 +145,11 @@ final class AppViewModel: ObservableObject {
             let matchedRule = self.findRuleForGiftFeed(giftId: giftIdNum, rawName: rawName, resolvedName: resolvedName)
             let iconUrl = !(matchedRule?.giftIcon.isEmpty ?? true) ? (matchedRule?.giftIcon ?? "") : (catalogGift?.icon ?? "")
             if !iconUrl.isEmpty {
-                GiftImageCache.shared.prefetchUrl(iconUrl)
+                GiftImageCache.shared.prefetchUrl(iconUrl) { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.updateClockDisplayAndPiP()
+                    }
+                }
             }
 
             let uidRaw = ev.user?.displayId.isEmpty == false ? ev.user!.displayId : (ev.user?.id ?? "anon")
@@ -180,6 +186,8 @@ final class AppViewModel: ObservableObject {
                 config: self.interactions.like
             ) {
                 self.applyTriggerAction(action, allowWhilePaused: false)
+            } else {
+                self.updateClockDisplayAndPiP()
             }
         }
 
@@ -273,6 +281,7 @@ final class AppViewModel: ObservableObject {
             guard let self = self else { return }
             if viewers >= 0 {
                 self.tiktokState.viewerCount = viewers
+                self.updateClockDisplayAndPiP()
             }
         }
 
@@ -544,7 +553,12 @@ final class AppViewModel: ObservableObject {
             lastEffectDeltaText: activeEffect?.deltaText ?? "",
             lastEffectAt: lastActiveEffectTimestamp,
             floorMs: floorMs,
-            giftBadges: cachedGiftBadges
+            giftBadges: cachedGiftBadges,
+            isLiveConnected: tiktokState.status == "connected",
+            liveUsername: tiktokState.username.isEmpty ? usernameInput : tiktokState.username,
+            viewerCount: tiktokState.viewerCount,
+            totalLikes: tiktokState.totalLikes,
+            recentFeed: Array(liveFeed.suffix(12))
         )
         pipController.updateSnapshot(snap)
     }
@@ -659,12 +673,14 @@ final class AppViewModel: ObservableObject {
             tiktokState = TikTokState(status: "connected", username: cleaned, roomId: res.roomId, viewerCount: res.initialViewers, totalLikes: 0, error: "")
             pipController.setLiveConnected(true)
             isConnectingTikTok = false
+            updateClockDisplayAndPiP()
             saveLocalSnapshot()
             showToast("Đã kết nối @\(cleaned)")
         } catch {
             pipController.setLiveConnected(false)
             tiktokState = TikTokState(status: "error", username: cleaned, roomId: "", viewerCount: 0, totalLikes: 0, error: error.localizedDescription)
             isConnectingTikTok = false
+            updateClockDisplayAndPiP()
             saveLocalSnapshot()
             showToast(error.localizedDescription)
         }
@@ -678,6 +694,7 @@ final class AppViewModel: ObservableObject {
         liveClient.disconnect(reason: nil)
         windxEngine.resetSession(connectedAtMs: 0)
         tiktokState = TikTokState(status: "disconnected", username: usernameInput, roomId: "", viewerCount: 0, totalLikes: tiktokState.totalLikes, error: "")
+        updateClockDisplayAndPiP()
         saveLocalSnapshot()
     }
 
@@ -701,6 +718,7 @@ final class AppViewModel: ObservableObject {
                 self.reconnectAttempt = attempt
                 self.tiktokState.status = "connecting"
                 self.tiktokState.error = "Mất kết nối, đang tự kết nối lại (\(attempt)/\(delays.count))..."
+                self.updateClockDisplayAndPiP()
                 try? await Task.sleep(nanoseconds: delaySec * 1_000_000_000)
                 if Task.isCancelled { return }
 
@@ -718,6 +736,7 @@ final class AppViewModel: ObservableObject {
                         error: ""
                     )
                     self.pipController.setLiveConnected(true)
+                    self.updateClockDisplayAndPiP()
                     self.saveLocalSnapshot()
                     self.showToast("Đã tự kết nối lại @\(targetUser)")
                     return
@@ -741,6 +760,7 @@ final class AppViewModel: ObservableObject {
         tiktokState.viewerCount = 0
         tiktokState.error = reason
         isConnectingTikTok = false
+        updateClockDisplayAndPiP()
         saveLocalSnapshot()
     }
 
@@ -776,12 +796,22 @@ final class AppViewModel: ObservableObject {
     }
 
     func importAudioFile(fileName: String, data: Data) -> SoundItem? {
+        guard !data.isEmpty else {
+            showToast("File âm thanh rỗng hoặc chưa tải về máy")
+            return nil
+        }
         if data.count > 10 * 1024 * 1024 {
             showToast("File âm thanh tối đa 10 MB")
             return nil
         }
-        guard let item = store.importCustomSound(originalName: fileName, data: data, forKey: activeKey) else {
+        guard let item = store.importCustomSound(originalName: fileName, data: data, forKey: activeKey),
+              let savedURL = store.resolveSoundURL(soundId: item.id, customSounds: [item], forKey: activeKey) else {
             showToast("Không lưu được file âm thanh này")
+            return nil
+        }
+        if (try? AVAudioPlayer(contentsOf: savedURL)) == nil && (try? AVAudioPlayer(data: data)) == nil {
+            try? FileManager.default.removeItem(at: savedURL)
+            showToast("iOS không đọc được file '\(fileName)' (hãy thử MP3/M4A/WAV)")
             return nil
         }
         customSounds.append(item)
@@ -859,6 +889,7 @@ final class AppViewModel: ObservableObject {
 
     func sendTestLike() {
         tiktokState.totalLikes += 12
+        updateClockDisplayAndPiP()
         var ev = ProtoLikeEvent()
         ev.count = 12
         ev.user = ProtoUser(id: "test_liker", nickname: "TestLiker", displayId: "test_liker", secUid: "")

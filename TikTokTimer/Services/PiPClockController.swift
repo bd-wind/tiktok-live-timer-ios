@@ -43,7 +43,7 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
     @Published private(set) var isPiPPossible = false
     @Published private(set) var pipStatusText = "Sẵn sàng"
 
-    let containerView = SampleBufferContainerView(frame: CGRect(x: 0, y: 0, width: 160, height: 90))
+    let containerView = SampleBufferContainerView(frame: CGRect(x: 0, y: 0, width: 160, height: 130))
 
     var onToggleRunningRequested: ((Bool) -> Void)?
     var onPiPStateChanged: ((Bool) -> Void)?
@@ -62,8 +62,20 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
     private var silentPlayer: AVAudioPlayer?
     private var isLiveConnected = false
 
-    private let frameWidth = 720
-    private let frameHeight = 405
+    private let frameWidth = 640
+    private let frameHeight = 520
+
+    private lazy var eyeIcon: UIImage? = Self.makeSymbol("eye.fill", color: UIColor(red: 37.0/255.0, green: 244.0/255.0, blue: 238.0/255.0, alpha: 1.0), size: 13)
+    private lazy var heartIcon: UIImage? = Self.makeSymbol("heart.fill", color: UIColor(red: 254.0/255.0, green: 44.0/255.0, blue: 85.0/255.0, alpha: 1.0), size: 13)
+    private lazy var followIcon: UIImage? = Self.makeSymbol("person.badge.plus.fill", color: UIColor(red: 254.0/255.0, green: 44.0/255.0, blue: 85.0/255.0, alpha: 1.0), size: 13)
+    private lazy var shareIcon: UIImage? = Self.makeSymbol("arrowshape.turn.up.right.fill", color: UIColor(red: 37.0/255.0, green: 244.0/255.0, blue: 238.0/255.0, alpha: 1.0), size: 13)
+    private lazy var joinIcon: UIImage? = Self.makeSymbol("sparkles", color: UIColor(white: 0.65, alpha: 1.0), size: 12)
+
+    private static func makeSymbol(_ name: String, color: UIColor, size: CGFloat) -> UIImage? {
+        let cfg = UIImage.SymbolConfiguration(pointSize: size, weight: .bold)
+        return UIImage(systemName: name, withConfiguration: cfg)?
+            .withTintColor(color, renderingMode: .alwaysOriginal)
+    }
 
     override init() {
         super.init()
@@ -387,25 +399,29 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
             }
         }
 
-        // Vẽ khung bo góc + phát sáng (đã bỏ dòng chữ ĐANG CHẠY/TẠM DỪNG)
-        let cardRect = rect.insetBy(dx: 12, dy: 12)
-        let cardPath = UIBezierPath(roundedRect: cardRect, cornerRadius: 28)
-        UIColor(red: 22.0/255.0, green: 26.0/255.0, blue: 38.0/255.0, alpha: 1.0).setFill()
+        let cyanColor = UIColor(red: 37.0/255.0, green: 244.0/255.0, blue: 238.0/255.0, alpha: 1.0)
+        let pinkColor = UIColor(red: 254.0/255.0, green: 44.0/255.0, blue: 85.0/255.0, alpha: 1.0)
+
+        // Vẽ khung bo góc + phát sáng
+        let cardRect = rect.insetBy(dx: 10, dy: 10)
+        let cardPath = UIBezierPath(roundedRect: cardRect, cornerRadius: 26)
+        UIColor(red: 20.0/255.0, green: 24.0/255.0, blue: 36.0/255.0, alpha: 1.0).setFill()
         cardPath.fill()
         glowColor.setStroke()
-        cardPath.lineWidth = activeEffect ? 5.0 : 2.5
+        cardPath.lineWidth = activeEffect ? 4.5 : 2.5
         cardPath.stroke()
 
         let para = NSMutableParagraphStyle()
         para.alignment = .center
 
+        // 1. Dàn quà tặng đã setup ở trên cùng (cân đối xen kẽ, font Luckiest Guy)
         let rows = GiftGridLayout.splitIntoRows(snapshot.giftBadges)
+        let giftsBottomY: CGFloat
         let clockBaseFont: CGFloat
-        let clockCenterY: CGFloat
 
         if rows.isEmpty {
-            clockBaseFont = 90.0
-            clockCenterY = CGFloat(height) / 2.0
+            giftsBottomY = 18.0
+            clockBaseFont = 64.0
         } else {
             let maxCols = max(1, rows.map(\.count).max() ?? 1)
             let topPadding: CGFloat
@@ -415,32 +431,32 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
             let maxSlotCap: CGFloat
 
             if rows.count == 1 {
-                topPadding = 28.0
-                rowPitch = 150.0
-                iconSize = maxCols <= 4 ? 92.0 : 78.0
-                labelFontSize = maxCols <= 4 ? 32.0 : 28.0
-                maxSlotCap = 150.0
-                clockCenterY = 308.0
-                clockBaseFont = 82.0
-            } else if rows.count == 2 {
-                topPadding = 22.0
-                rowPitch = 110.0
-                iconSize = maxCols <= 6 ? 62.0 : 54.0
-                labelFontSize = maxCols <= 6 ? 22.0 : 20.0
-                maxSlotCap = 116.0
-                clockCenterY = 318.0
-                clockBaseFont = 74.0
-            } else {
                 topPadding = 20.0
-                rowPitch = 80.0
-                iconSize = 44.0
-                labelFontSize = 17.0
-                maxSlotCap = 94.0
-                clockCenterY = 330.0
-                clockBaseFont = 64.0
+                rowPitch = 94.0
+                iconSize = maxCols <= 4 ? 62.0 : 54.0
+                labelFontSize = maxCols <= 4 ? 24.0 : 21.0
+                maxSlotCap = 132.0
+                giftsBottomY = 114.0
+                clockBaseFont = 58.0
+            } else if rows.count == 2 {
+                topPadding = 16.0
+                rowPitch = 76.0
+                iconSize = maxCols <= 6 ? 46.0 : 40.0
+                labelFontSize = maxCols <= 6 ? 19.0 : 17.0
+                maxSlotCap = 98.0
+                giftsBottomY = 168.0
+                clockBaseFont = 54.0
+            } else {
+                topPadding = 14.0
+                rowPitch = 60.0
+                iconSize = 34.0
+                labelFontSize = 15.0
+                maxSlotCap = 78.0
+                giftsBottomY = 194.0
+                clockBaseFont = 54.0
             }
 
-            let usableWidth = CGFloat(width) - 56.0
+            let usableWidth = CGFloat(width) - 44.0
             let slotWidth = min(maxSlotCap, usableWidth / CGFloat(maxCols))
             let badgeFont = FontHelper.luckiestGuyUIFont(size: labelFontSize)
             let badgePara = NSMutableParagraphStyle()
@@ -459,7 +475,7 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
                     if let img = GiftImageCache.shared.cachedImage(primaryUrl: badge.iconUrl, fallbacks: badge.fallbackUrls) {
                         img.draw(in: aspectFitRect(imageSize: img.size, in: iconBox))
                     } else {
-                        let phPath = UIBezierPath(ovalIn: iconBox.insetBy(dx: 4, dy: 4))
+                        let phPath = UIBezierPath(ovalIn: iconBox.insetBy(dx: 3, dy: 3))
                         UIColor.white.withAlphaComponent(0.08).setFill()
                         phPath.fill()
                         UIColor.white.withAlphaComponent(0.18).setStroke()
@@ -467,9 +483,7 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
                         phPath.stroke()
                     }
 
-                    let labelColor = badge.isPositive
-                        ? UIColor(red: 37.0/255.0, green: 244.0/255.0, blue: 238.0/255.0, alpha: 1.0)
-                        : UIColor(red: 254.0/255.0, green: 44.0/255.0, blue: 85.0/255.0, alpha: 1.0)
+                    let labelColor = badge.isPositive ? cyanColor : pinkColor
                     let badgeAttrs: [NSAttributedString.Key: Any] = [
                         .font: badgeFont,
                         .foregroundColor: labelColor,
@@ -478,17 +492,25 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
                         .paragraphStyle: badgePara
                     ]
                     let labelRect = CGRect(
-                        x: cx - (slotWidth + 8.0) / 2.0,
-                        y: rowTopY + iconSize + 2.0,
-                        width: slotWidth + 8.0,
-                        height: labelFontSize + 10.0
+                        x: cx - (slotWidth + 6.0) / 2.0,
+                        y: rowTopY + iconSize + 1.0,
+                        width: slotWidth + 6.0,
+                        height: labelFontSize + 8.0
                     )
                     (badge.deltaText as NSString).draw(in: labelRect, withAttributes: badgeAttrs)
                 }
             }
+
+            let divPath = UIBezierPath()
+            divPath.move(to: CGPoint(x: 24, y: giftsBottomY + 2.0))
+            divPath.addLine(to: CGPoint(x: CGFloat(width) - 24.0, y: giftsBottomY + 2.0))
+            UIColor.white.withAlphaComponent(0.08).setStroke()
+            divPath.lineWidth = 1.0
+            divPath.stroke()
         }
 
-        // Đồng hồ nhỏ gọn cân đối bên dưới dàn quà
+        // 2. Đồng hồ nhỏ gọn + Thanh người xem & tổng lượt tym
+        let clockCenterY = giftsBottomY + 38.0
         let timeStr = TimeFormatting.formatMs(rem)
         let fontSize = clockBaseFont * scale
         let clockFont = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .heavy)
@@ -506,27 +528,52 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
         )
         (timeStr as NSString).draw(in: clockRect, withAttributes: clockAttrs)
 
-        // Hiệu ứng delta (+01:00:00 / -01:00:00 / ↺ 00:01:00) nổi rõ ngay trên đồng hồ
+        let statsY = clockCenterY + 36.0
+        drawLiveStatsRow(
+            snapshot: snapshot,
+            y: statsY,
+            canvasWidth: CGFloat(width)
+        )
+
+        // 3. Khung chat, quà tặng, follow, share & vào phòng trực tiếp bên dưới trong PiP
+        let chatY = statsY + 32.0
+        let chatRect = CGRect(
+            x: 18.0,
+            y: chatY,
+            width: CGFloat(width) - 36.0,
+            height: CGFloat(height) - 18.0 - chatY
+        )
+        if chatRect.height > 40.0 {
+            drawLiveChatFeed(
+                ctx: ctx,
+                chatRect: chatRect,
+                snapshot: snapshot,
+                cyanColor: cyanColor,
+                pinkColor: pinkColor
+            )
+        }
+
+        // Hiệu ứng delta (+01:00:00 / -01:00:00 / ↺ 00:01:00) nổi rõ phía trên đồng hồ
         if activeEffect && !snapshot.lastEffectDeltaText.isEmpty {
             let popAlpha = CGFloat(max(0.0, min(1.0, (1.25 - age) * 1.4)))
-            let pillW: CGFloat = 240.0
-            let pillH: CGFloat = 36.0
-            let popCenterY = max(40.0, clockCenterY - clockSize.height * 0.5 - 24.0 - CGFloat(age * 10.0))
+            let pillW: CGFloat = 220.0
+            let pillH: CGFloat = 34.0
+            let popCenterY = max(32.0, clockCenterY - clockSize.height * 0.5 - 20.0 - CGFloat(age * 8.0))
             let pillRect = CGRect(
                 x: (CGFloat(width) - pillW) / 2.0,
                 y: popCenterY - pillH / 2.0,
                 width: pillW,
                 height: pillH
             )
-            let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 18.0)
-            UIColor(red: 12.0/255.0, green: 14.0/255.0, blue: 22.0/255.0, alpha: popAlpha * 0.92).setFill()
+            let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 17.0)
+            UIColor(red: 12.0/255.0, green: 14.0/255.0, blue: 22.0/255.0, alpha: popAlpha * 0.94).setFill()
             pillPath.fill()
             mainColor.withAlphaComponent(popAlpha * 0.9).setStroke()
             pillPath.lineWidth = 2.0
             pillPath.stroke()
 
             let popAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 22, weight: .heavy),
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 20, weight: .heavy),
                 .foregroundColor: mainColor.withAlphaComponent(popAlpha),
                 .paragraphStyle: para
             ]
@@ -539,6 +586,309 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
             )
             (snapshot.lastEffectDeltaText as NSString).draw(in: popTextRect, withAttributes: popAttrs)
         }
+    }
+
+    private func drawLiveStatsRow(snapshot: ClockRenderSnapshot, y: CGFloat, canvasWidth: CGFloat) {
+        let rowHeight: CGFloat = 26.0
+        var cursorRight = canvasWidth - 20.0
+
+        // Pill tổng lượt tym phiên live
+        let likesStr = TimeFormatting.formatCount(snapshot.totalLikes)
+        let likesW = drawStatPill(
+            rightX: cursorRight,
+            y: y,
+            height: rowHeight,
+            icon: heartIcon,
+            text: likesStr
+        )
+        cursorRight -= (likesW + 8.0)
+
+        // Pill số người đang xem live
+        let viewersStr = TimeFormatting.formatCount(snapshot.viewerCount)
+        let viewersW = drawStatPill(
+            rightX: cursorRight,
+            y: y,
+            height: rowHeight,
+            icon: eyeIcon,
+            text: viewersStr
+        )
+        cursorRight -= (viewersW + 10.0)
+
+        // Chấm LIVE + ID phòng bên trái
+        let dotColor = snapshot.isLiveConnected
+            ? UIColor(red: 74.0/255.0, green: 222.0/255.0, blue: 128.0/255.0, alpha: 1.0)
+            : UIColor(white: 0.55, alpha: 1.0)
+        dotColor.setFill()
+        let dotRect = CGRect(x: 24.0, y: y + (rowHeight - 9.0) / 2.0, width: 9.0, height: 9.0)
+        UIBezierPath(ovalIn: dotRect).fill()
+
+        let rawTitle = snapshot.liveUsername.isEmpty ? "TikTok LIVE" : "@\(snapshot.liveUsername)"
+        let titlePara = NSMutableParagraphStyle()
+        titlePara.lineBreakMode = .byTruncatingTail
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 15, weight: .bold),
+            .foregroundColor: UIColor(white: snapshot.isLiveConnected ? 0.92 : 0.6, alpha: 1.0),
+            .paragraphStyle: titlePara
+        ]
+        let maxTitleW = max(60.0, cursorRight - 40.0)
+        let titleRect = CGRect(x: 38.0, y: y + 4.0, width: maxTitleW, height: rowHeight - 4.0)
+        (rawTitle as NSString).draw(in: titleRect, withAttributes: titleAttrs)
+    }
+
+    private func drawStatPill(rightX: CGFloat, y: CGFloat, height: CGFloat, icon: UIImage?, text: String) -> CGFloat {
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 14.5, weight: .heavy)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor.white
+        ]
+        let tSize = (text as NSString).size(withAttributes: attrs)
+        let iconW: CGFloat = icon == nil ? 0 : 15.0
+        let gap: CGFloat = icon == nil ? 0 : 5.0
+        let padX: CGFloat = 10.0
+        let totalW = padX * 2 + iconW + gap + tSize.width
+
+        let pillRect = CGRect(x: rightX - totalW, y: y, width: totalW, height: height)
+        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: height / 2.0)
+        UIColor.white.withAlphaComponent(0.11).setFill()
+        pillPath.fill()
+        UIColor.white.withAlphaComponent(0.14).setStroke()
+        pillPath.lineWidth = 1.0
+        pillPath.stroke()
+
+        var drawX = pillRect.minX + padX
+        if let ic = icon {
+            let icRect = CGRect(x: drawX, y: pillRect.midY - 7.5, width: 15.0, height: 15.0)
+            ic.draw(in: aspectFitRect(imageSize: ic.size, in: icRect))
+            drawX += iconW + gap
+        }
+        let textRect = CGRect(x: drawX, y: pillRect.midY - tSize.height / 2.0, width: tSize.width + 2.0, height: tSize.height)
+        (text as NSString).draw(in: textRect, withAttributes: attrs)
+        return totalW
+    }
+
+    private func drawLiveChatFeed(
+        ctx: CGContext,
+        chatRect: CGRect,
+        snapshot: ClockRenderSnapshot,
+        cyanColor: UIColor,
+        pinkColor: UIColor
+    ) {
+        let chatPath = UIBezierPath(roundedRect: chatRect, cornerRadius: 16.0)
+        UIColor(red: 11.0/255.0, green: 13.0/255.0, blue: 20.0/255.0, alpha: 0.90).setFill()
+        chatPath.fill()
+        UIColor.white.withAlphaComponent(0.09).setStroke()
+        chatPath.lineWidth = 1.0
+        chatPath.stroke()
+
+        ctx.saveGState()
+        chatPath.addClip()
+        defer { ctx.restoreGState() }
+
+        if snapshot.recentFeed.isEmpty {
+            let emptyPara = NSMutableParagraphStyle()
+            emptyPara.alignment = .center
+            let emptyStr = snapshot.isLiveConnected
+                ? "Đang chờ bình luận, quà tặng, người vào phòng..."
+                : "Kết nối LIVE để xem chat, quà, follow, share tại đây"
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 15.5, weight: .semibold),
+                .foregroundColor: UIColor(white: 0.55, alpha: 1.0),
+                .paragraphStyle: emptyPara
+            ]
+            let sz = (emptyStr as NSString).size(withAttributes: attrs)
+            let rect = CGRect(
+                x: chatRect.minX + 16.0,
+                y: chatRect.midY - sz.height / 2.0,
+                width: chatRect.width - 32.0,
+                height: sz.height + 6.0
+            )
+            (emptyStr as NSString).draw(in: rect, withAttributes: attrs)
+            return
+        }
+
+        let innerX = chatRect.minX + 10.0
+        let innerW = chatRect.width - 20.0
+        var cursorY = chatRect.maxY - 8.0
+        let yellowColor = UIColor(red: 250.0/255.0, green: 204.0/255.0, blue: 21.0/255.0, alpha: 1.0)
+
+        for item in snapshot.recentFeed.reversed() {
+            if cursorY <= chatRect.minY + 4.0 { break }
+
+            switch item.kind {
+            case .gift:
+                let giftH: CGFloat = 34.0
+                let rowTop = cursorY - giftH
+                let alpha = fadeAlpha(rowTop: rowTop, minY: chatRect.minY)
+                let rowRect = CGRect(x: innerX, y: rowTop, width: innerW, height: giftH)
+
+                let bgPath = UIBezierPath(roundedRect: rowRect, cornerRadius: 10.0)
+                pinkColor.withAlphaComponent(0.24 * alpha).setFill()
+                bgPath.fill()
+                yellowColor.withAlphaComponent(0.32 * alpha).setStroke()
+                bgPath.lineWidth = 1.0
+                bgPath.stroke()
+
+                var xCursor = rowRect.minX + 7.0
+                let iconBox = CGRect(x: xCursor, y: rowRect.midY - 12.0, width: 24.0, height: 24.0)
+                if let img = GiftImageCache.shared.cachedImage(primaryUrl: item.giftIcon) {
+                    img.draw(in: aspectFitRect(imageSize: img.size, in: iconBox), blendMode: .normal, alpha: alpha)
+                } else {
+                    UIColor.white.withAlphaComponent(0.14 * alpha).setFill()
+                    UIBezierPath(ovalIn: iconBox.insetBy(dx: 2, dy: 2)).fill()
+                }
+                xCursor += 30.0
+
+                var rightLimit = rowRect.maxX - 8.0
+                if !item.deltaBadge.isEmpty {
+                    let bFont = FontHelper.luckiestGuyUIFont(size: 13.5)
+                    let bColor = (item.deltaIsPositive ? cyanColor : pinkColor).withAlphaComponent(alpha)
+                    let bAttrs: [NSAttributedString.Key: Any] = [
+                        .font: bFont,
+                        .foregroundColor: bColor,
+                        .strokeColor: UIColor.black.withAlphaComponent(alpha),
+                        .strokeWidth: -3.5
+                    ]
+                    let bSize = (item.deltaBadge as NSString).size(withAttributes: bAttrs)
+                    let pillRect = CGRect(
+                        x: rightLimit - (bSize.width + 12.0),
+                        y: rowRect.midY - 11.0,
+                        width: bSize.width + 12.0,
+                        height: 22.0
+                    )
+                    UIColor.black.withAlphaComponent(0.45 * alpha).setFill()
+                    UIBezierPath(roundedRect: pillRect, cornerRadius: 6.0).fill()
+                    let bDraw = CGRect(
+                        x: pillRect.minX + 6.0,
+                        y: pillRect.midY - bSize.height / 2.0,
+                        width: bSize.width + 2.0,
+                        height: bSize.height
+                    )
+                    (item.deltaBadge as NSString).draw(in: bDraw, withAttributes: bAttrs)
+                    rightLimit = pillRect.minX - 6.0
+                }
+
+                let cntStr = "x\(item.giftCount)"
+                let cntAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedDigitSystemFont(ofSize: 15.5, weight: .heavy),
+                    .foregroundColor: yellowColor.withAlphaComponent(alpha)
+                ]
+                let cntSize = (cntStr as NSString).size(withAttributes: cntAttrs)
+                let cntRect = CGRect(
+                    x: rightLimit - cntSize.width,
+                    y: rowRect.midY - cntSize.height / 2.0,
+                    width: cntSize.width + 2.0,
+                    height: cntSize.height
+                )
+                (cntStr as NSString).draw(in: cntRect, withAttributes: cntAttrs)
+                rightLimit = cntRect.minX - 6.0
+
+                let giftAttr = NSMutableAttributedString(
+                    string: "\(item.username) ",
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 15, weight: .bold),
+                        .foregroundColor: yellowColor.withAlphaComponent(alpha)
+                    ]
+                )
+                giftAttr.append(NSAttributedString(
+                    string: "tặng \(item.giftName)",
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 15, weight: .semibold),
+                        .foregroundColor: UIColor.white.withAlphaComponent(alpha)
+                    ]
+                ))
+                let giftPara = NSMutableParagraphStyle()
+                giftPara.lineBreakMode = .byTruncatingTail
+                giftAttr.addAttribute(.paragraphStyle, value: giftPara, range: NSRange(location: 0, length: giftAttr.length))
+                let availW = max(40.0, rightLimit - xCursor)
+                let tRect = CGRect(x: xCursor, y: rowRect.midY - 9.5, width: availW, height: 20.0)
+                giftAttr.draw(with: tRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+
+                cursorY = rowTop - 5.0
+
+            case .chat:
+                let namePrefix = "\(item.username): "
+                let chatAttr = NSMutableAttributedString(
+                    string: namePrefix,
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 16, weight: .bold),
+                        .foregroundColor: cyanColor
+                    ]
+                )
+                chatAttr.append(NSAttributedString(
+                    string: item.text,
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 16, weight: .medium),
+                        .foregroundColor: UIColor.white
+                    ]
+                ))
+                let bounds = chatAttr.boundingRect(
+                    with: CGSize(width: innerW - 8.0, height: 44.0),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    context: nil
+                )
+                let textH = min(44.0, ceil(bounds.height))
+                let rowTop = cursorY - textH - 2.0
+                let alpha = fadeAlpha(rowTop: rowTop, minY: chatRect.minY)
+                let faded = NSMutableAttributedString(attributedString: chatAttr)
+                let nameUtf16Len = (namePrefix as NSString).length
+                let textUtf16Len = (item.text as NSString).length
+                if nameUtf16Len > 0 {
+                    faded.addAttribute(.foregroundColor, value: cyanColor.withAlphaComponent(alpha), range: NSRange(location: 0, length: nameUtf16Len))
+                }
+                if textUtf16Len > 0 {
+                    faded.addAttribute(.foregroundColor, value: UIColor.white.withAlphaComponent(alpha), range: NSRange(location: nameUtf16Len, length: textUtf16Len))
+                }
+
+                let drawRect = CGRect(x: innerX + 4.0, y: rowTop, width: innerW - 8.0, height: textH)
+                faded.draw(with: drawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                cursorY = rowTop - 5.0
+
+            case .follow, .share, .member:
+                let (sym, nameColor, suffixAlpha): (UIImage?, UIColor, CGFloat) = {
+                    switch item.kind {
+                    case .follow: return (followIcon, pinkColor, 0.92)
+                    case .share: return (shareIcon, cyanColor, 0.92)
+                    default: return (joinIcon, UIColor(white: 0.78, alpha: 1.0), 0.62)
+                    }
+                }()
+                let rowH: CGFloat = 21.0
+                let rowTop = cursorY - rowH
+                let alpha = fadeAlpha(rowTop: rowTop, minY: chatRect.minY)
+                var xPos = innerX + 4.0
+
+                if let ic = sym {
+                    let icRect = CGRect(x: xPos, y: rowTop + 3.0, width: 15.0, height: 15.0)
+                    ic.draw(in: aspectFitRect(imageSize: ic.size, in: icRect), blendMode: .normal, alpha: alpha)
+                    xPos += 20.0
+                }
+                let attr = NSMutableAttributedString(
+                    string: "\(item.username) ",
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 15, weight: .bold),
+                        .foregroundColor: nameColor.withAlphaComponent(alpha)
+                    ]
+                )
+                attr.append(NSAttributedString(
+                    string: item.text,
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 15, weight: .medium),
+                        .foregroundColor: UIColor.white.withAlphaComponent(suffixAlpha * alpha)
+                    ]
+                ))
+                let paraLine = NSMutableParagraphStyle()
+                paraLine.lineBreakMode = .byTruncatingTail
+                attr.addAttribute(.paragraphStyle, value: paraLine, range: NSRange(location: 0, length: attr.length))
+                let tRect = CGRect(x: xPos, y: rowTop, width: max(40.0, innerX + innerW - xPos), height: rowH)
+                attr.draw(with: tRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                cursorY = rowTop - 4.0
+            }
+        }
+    }
+
+    private func fadeAlpha(rowTop: CGFloat, minY: CGFloat) -> CGFloat {
+        let dist = rowTop - minY
+        if dist >= 22.0 { return 1.0 }
+        return max(0.45, min(1.0, (dist + 8.0) / 30.0))
     }
 
     private func aspectFitRect(imageSize: CGSize, in target: CGRect) -> CGRect {

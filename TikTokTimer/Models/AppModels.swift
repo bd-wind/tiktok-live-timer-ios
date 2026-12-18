@@ -136,6 +136,11 @@ struct ClockRenderSnapshot {
     var lastEffectAt: TimeInterval
     var floorMs: Double = 60_000
     var giftBadges: [PiPGiftBadge] = []
+    var isLiveConnected: Bool = false
+    var liveUsername: String = ""
+    var viewerCount: Int = 0
+    var totalLikes: Int = 0
+    var recentFeed: [LiveFeedItem] = []
 
     static let initial = ClockRenderSnapshot(
         remainingMs: 3_600_000,
@@ -146,7 +151,12 @@ struct ClockRenderSnapshot {
         lastEffectDeltaText: "",
         lastEffectAt: 0,
         floorMs: 60_000,
-        giftBadges: []
+        giftBadges: [],
+        isLiveConnected: false,
+        liveUsername: "",
+        viewerCount: 0,
+        totalLikes: 0,
+        recentFeed: []
     )
 }
 

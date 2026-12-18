@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private enum SettingsTab: String, CaseIterable, Identifiable {
@@ -122,54 +123,76 @@ struct SettingsSheetView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                Picker("Mục", selection: $activeTab) {
-                    ForEach(SettingsTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-
-                Divider().background(Color.white.opacity(0.1))
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch activeTab {
-                        case .gifts:
-                            giftsTabContent
-                        case .like:
-                            likeTabContent
-                        case .follow:
-                            followTabContent
-                        case .share:
-                            shareTabContent
+        ZStack {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    Picker("Mục", selection: $activeTab) {
+                        ForEach(SettingsTab.allCases) { tab in
+                            Text(tab.rawValue).tag(tab)
                         }
                     }
-                    .padding(14)
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+
+                    Divider().background(Color.white.opacity(0.1))
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            switch activeTab {
+                            case .gifts:
+                                giftsTabContent
+                            case .like:
+                                likeTabContent
+                            case .follow:
+                                followTabContent
+                            case .share:
+                                shareTabContent
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+                .background(Color(red: 13.0/255.0, green: 15.0/255.0, blue: 20.0/255.0).ignoresSafeArea())
+                .navigationTitle("Set Quà & Sự kiện")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Đóng") { dismiss() }
+                    }
                 }
             }
-            .background(Color(red: 13.0/255.0, green: 15.0/255.0, blue: 20.0/255.0).ignoresSafeArea())
-            .navigationTitle("Set Quà & Sự kiện")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
+
+            if let toast = vm.toastMessage {
+                VStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color(red: 28.0/255.0, green: 31.0/255.0, blue: 44.0/255.0))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 99, style: .continuous)
+                                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 99, style: .continuous))
+                        .padding(.bottom, 22)
                 }
+                .transition(.opacity)
+                .allowsHitTesting(false)
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: vm.toastMessage)
         .preferredColorScheme(.dark)
         .onAppear {
             syncInteractionDrafts()
         }
-        .fileImporter(
-            isPresented: $showAudioPicker,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: false
-        ) { result in
-            handleAudioFilePicked(result)
+        .sheet(isPresented: $showAudioPicker) {
+            AudioDocumentPicker(isPresented: $showAudioPicker) { result in
+                handleAudioFilePicked(result)
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -720,25 +743,83 @@ struct SettingsSheetView: View {
         return (hVal * 3600 + mVal * 60 + sVal) * (op >= 0 ? 1 : -1)
     }
 
-    private func handleAudioFilePicked(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let fileURL = urls.first else {
-            return
-        }
-        let accessed = fileURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { fileURL.stopAccessingSecurityScopedResource() }
-        }
-        guard let data = try? Data(contentsOf: fileURL) else {
-            vm.showToast("Không đọc được file âm thanh đã chọn")
-            return
-        }
-        if let uploaded = vm.importAudioFile(fileName: fileURL.lastPathComponent, data: data) {
-            switch uploadTarget {
-            case .giftRule: ruleSoundId = uploaded.id
-            case .like: likeSoundId = uploaded.id
-            case .follow: followSoundId = uploaded.id
-            case .share: shareSoundId = uploaded.id
+    private func handleAudioFilePicked(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let err):
+            vm.showToast("Không mở được file: \(err.localizedDescription)")
+        case .success(let fileURL):
+            let accessed = fileURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { fileURL.stopAccessingSecurityScopedResource() }
             }
+            var loadedData = try? Data(contentsOf: fileURL)
+            if loadedData == nil {
+                var coordErr: NSError?
+                var fallbackData: Data?
+                NSFileCoordinator().coordinate(readingItemAt: fileURL, options: [], error: &coordErr) { resolvedURL in
+                    fallbackData = try? Data(contentsOf: resolvedURL)
+                }
+                loadedData = fallbackData
+            }
+            guard let data = loadedData, !data.isEmpty else {
+                vm.showToast("Không đọc được file âm thanh đã chọn (hãy tải file về máy trước)")
+                return
+            }
+            if let uploaded = vm.importAudioFile(fileName: fileURL.lastPathComponent, data: data) {
+                switch uploadTarget {
+                case .giftRule: ruleSoundId = uploaded.id
+                case .like: likeSoundId = uploaded.id
+                case .follow: followSoundId = uploaded.id
+                case .share: shareSoundId = uploaded.id
+                }
+            }
+        }
+    }
+}
+
+private struct AudioDocumentPicker: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let onPick: (Result<URL, Error>) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isPresented: $isPresented, onPick: onPick)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff, .data]
+        for ext in ["mp3", "m4a", "wav", "aac", "ogg", "caf", "flac"] {
+            if let t = UTType(filenameExtension: ext), !types.contains(t) {
+                types.append(t)
+            }
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        @Binding var isPresented: Bool
+        let onPick: (Result<URL, Error>) -> Void
+
+        init(isPresented: Binding<Bool>, onPick: @escaping (Result<URL, Error>) -> Void) {
+            self._isPresented = isPresented
+            self.onPick = onPick
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            isPresented = false
+            guard let url = urls.first else {
+                onPick(.failure(NSError(domain: "AudioPicker", code: -1, userInfo: [NSLocalizedDescriptionKey: "Chưa chọn file nào."])))
+                return
+            }
+            onPick(.success(url))
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            isPresented = false
         }
     }
 }

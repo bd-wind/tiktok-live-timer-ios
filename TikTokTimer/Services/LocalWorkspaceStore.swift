@@ -62,10 +62,26 @@ final class LocalWorkspaceStore {
         ]
     }
 
+    private func sniffAudioExtension(from data: Data) -> String? {
+        guard data.count >= 4 else { return nil }
+        let b = [UInt8](data.prefix(12))
+        if b.count >= 3, b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return "mp3" } // ID3
+        if b[0] == 0xFF, (b[1] & 0xE0) == 0xE0 { return "mp3" } // MPEG frame sync
+        if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 { return "wav" } // RIFF
+        if b.count >= 8, b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 { return "m4a" } // ftyp
+        if b[0] == 0x4F, b[1] == 0x67, b[2] == 0x67, b[3] == 0x53 { return "ogg" } // OggS
+        if b[0] == 0x66, b[1] == 0x4C, b[2] == 0x61, b[3] == 0x43 { return "flac" } // fLaC
+        if b[0] == 0x63, b[1] == 0x61, b[2] == 0x66, b[3] == 0x66 { return "caf" } // caff
+        if b[0] == 0x46, b[1] == 0x4F, b[2] == 0x52, b[3] == 0x4D { return "aiff" } // FORM
+        return nil
+    }
+
     func importCustomSound(originalName: String, data: Data, forKey key: String) -> SoundItem? {
         let cleanOrig = URL(fileURLWithPath: originalName).lastPathComponent
         let ext = URL(fileURLWithPath: cleanOrig).pathExtension.lowercased()
-        let validExt = ["wav", "mp3", "m4a", "ogg", "aac"].contains(ext) ? ext : "mp3"
+        let allowed = ["wav", "mp3", "m4a", "ogg", "aac", "caf", "flac", "aiff", "aif"]
+        let sniffed = sniffAudioExtension(from: data)
+        let validExt = sniffed ?? (allowed.contains(ext) ? ext : "mp3")
         let baseRaw = URL(fileURLWithPath: cleanOrig).deletingPathExtension().lastPathComponent
         let safeBase = baseRaw
             .replacingOccurrences(of: "[^a-zA-Z0-9_-]", with: "_", options: .regularExpression)
