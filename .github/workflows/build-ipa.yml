@@ -1,0 +1,54 @@
+name: Build Unsigned TikTokTimer IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned Release App
+        run: |
+          xcodebuild build \
+            -project TikTokTimer.xcodeproj \
+            -scheme TikTokTimer \
+            -sdk iphoneos \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -derivedDataPath Build/DerivedData
+
+      - name: Package Payload into TikTokTimer.ipa
+        run: |
+          rm -rf Payload TikTokTimer.ipa
+          mkdir -p Payload
+          APP_PATH=$(find Build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Khong tim thay file .app sau khi build"
+            exit 1
+          fi
+          cp -R "$APP_PATH" Payload/
+          zip -r -y TikTokTimer.ipa Payload
+          ls -lh TikTokTimer.ipa
+
+      - name: Upload TikTokTimer.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TikTokTimer-IPA
+          path: TikTokTimer.ipa
+          retention-days: 90
