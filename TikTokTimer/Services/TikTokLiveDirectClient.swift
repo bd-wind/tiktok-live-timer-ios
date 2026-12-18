@@ -47,7 +47,9 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     var onStreamEnd: ((String) -> Void)?
     var onDisconnected: ((String) -> Void)?
 
-    private let browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    private let browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+    private let browserVersionParam = "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+    private let eulerClientUserAgent = "tiktok-live-connector/2.6.0 darwin"
     private let httpSession: URLSession
 
     private var wsSession: URLSession?
@@ -71,6 +73,27 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
 
     deinit {
         disconnect(reason: nil)
+    }
+
+    private static let rfc3986Unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
+
+    private func percentEncodeQuery(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: Self.rfc3986Unreserved) ?? value
+    }
+
+    private func buildQueryString(_ items: [(String, String)]) -> String {
+        items.map { "\(percentEncodeQuery($0.0))=\(percentEncodeQuery($0.1))" }
+            .joined(separator: "&")
+    }
+
+    private func upsertQueryParam(_ items: inout [(String, String)], key: String, value: String) {
+        if let idx = items.firstIndex(where: { $0.0 == key }) {
+            items[idx].1 = value
+        } else {
+            items.append((key, value))
+        }
     }
 
     // MARK: - Fetch Full TikTok Gift Catalog
@@ -191,6 +214,8 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 0
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
         let newWsSession = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
         self.wsSession = newWsSession
 
@@ -281,15 +306,14 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func resolveRoomIdFromTikTokApi(username: String) async throws -> String {
-        var comps = URLComponents(string: "https://www.tiktok.com/api-live/user/room/")
-        comps?.queryItems = [
-            URLQueryItem(name: "aid", value: "1988"),
-            URLQueryItem(name: "app_language", value: "vi-VN"),
-            URLQueryItem(name: "webcast_language", value: "vi-VN"),
-            URLQueryItem(name: "uniqueId", value: username),
-            URLQueryItem(name: "sourceType", value: "54")
-        ]
-        guard let url = comps?.url else { return "" }
+        let qs = buildQueryString([
+            ("aid", "1988"),
+            ("app_language", "vi-VN"),
+            ("webcast_language", "vi-VN"),
+            ("uniqueId", username),
+            ("sourceType", "54")
+        ])
+        guard let url = URL(string: "https://www.tiktok.com/api-live/user/room/?\(qs)") else { return "" }
         var req = URLRequest(url: url)
         req.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("https://www.tiktok.com/", forHTTPHeaderField: "Referer")
@@ -306,12 +330,13 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func resolveRoomIdFromEuler(username: String) async throws -> String {
-        let encodedUser = username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? username
+        let encodedUser = percentEncodeQuery(username)
         guard let url = URL(string: "https://api.eulerstream.com/webcast/anchors/\(encodedUser)/room_id") else {
             throw TikTokLiveError.message("ID TikTok không hợp lệ.")
         }
         var req = URLRequest(url: url)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(eulerClientUserAgent, forHTTPHeaderField: "User-Agent")
         let apiKey = RuntimeSecrets.eulerApiKey
         if !apiKey.isEmpty {
             req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -335,19 +360,19 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
 
     // MARK: - Fetch Signed WebSocket From EulerStream
     private func fetchSignedWebSocket(roomId: String) async throws -> (ProtoFetchResult, String, String?) {
-        var comps = URLComponents(string: "https://api.eulerstream.com/webcast/rooms/\(roomId)/connect")
-        comps?.queryItems = [
-            URLQueryItem(name: "client", value: "ttlive-node"),
-            URLQueryItem(name: "user_agent", value: browserUserAgent),
-            URLQueryItem(name: "client_enter", value: "true"),
-            URLQueryItem(name: "platform", value: "web")
-        ]
-        guard let url = comps?.url else {
+        let qs = buildQueryString([
+            ("client", "ttlive-node"),
+            ("user_agent", browserUserAgent),
+            ("client_enter", "true"),
+            ("platform", "web")
+        ])
+        guard let url = URL(string: "https://api.eulerstream.com/webcast/rooms/\(percentEncodeQuery(roomId))/connect?\(qs)") else {
             throw TikTokLiveError.message("Không tạo được URL kết nối EulerStream.")
         }
 
         var req = URLRequest(url: url)
         req.setValue("application/protobuf,application/json", forHTTPHeaderField: "Accept")
+        req.setValue(eulerClientUserAgent, forHTTPHeaderField: "User-Agent")
         let apiKey = RuntimeSecrets.eulerApiKey
         if !apiKey.isEmpty {
             req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -412,48 +437,45 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func buildWebSocketURL(pushServer: String, roomId: String, fetchRes: ProtoFetchResult) throws -> URL {
-        var params: [String: String] = [
-            "version_code": "180800",
-            "aid": "1988",
-            "app_language": "vi-VN",
-            "app_name": "tiktok_web",
-            "browser_platform": "Win32",
-            "browser_language": "vi-VN",
-            "browser_name": "Mozilla",
-            "browser_version": "5.0",
-            "browser_online": "true",
-            "cookie_enabled": "true",
-            "tz_name": TimeZone.current.identifier,
-            "device_platform": "web",
-            "identity": "audience",
-            "live_id": "12",
-            "webcast_language": "vi-VN",
-            "ws_direct": "0",
-            "sup_ws_ds_opt": "1",
-            "update_version_code": "2.0.0",
-            "did_rule": "3",
-            "screen_height": "1080",
-            "screen_width": "1920",
-            "heartbeat_duration": "0",
-            "resp_content_type": "protobuf",
-            "history_comment_count": "6",
-            "client_enter": "1",
-            "last_rtt": String(Int.random(in: 100...199)),
-            "compress": "gzip",
-            "room_id": roomId,
-            "internal_ext": fetchRes.internalExt,
-            "cursor": fetchRes.cursor
+        var params: [(String, String)] = [
+            ("version_code", "180800"),
+            ("aid", "1988"),
+            ("app_language", "en"),
+            ("app_name", "tiktok_web"),
+            ("browser_platform", "Win32"),
+            ("browser_language", "en-DE"),
+            ("browser_name", "Mozilla"),
+            ("browser_version", browserVersionParam),
+            ("browser_online", "true"),
+            ("cookie_enabled", "true"),
+            ("tz_name", "Europe/Berlin"),
+            ("device_platform", "web"),
+            ("identity", "audience"),
+            ("live_id", "12"),
+            ("webcast_language", "en"),
+            ("ws_direct", "0"),
+            ("sup_ws_ds_opt", "1"),
+            ("update_version_code", "2.0.0"),
+            ("did_rule", "3"),
+            ("screen_height", "1080"),
+            ("screen_width", "1920"),
+            ("heartbeat_duration", "0"),
+            ("resp_content_type", "protobuf"),
+            ("history_comment_count", "6"),
+            ("client_enter", "1"),
+            ("last_rtt", String(Int.random(in: 100...199))),
+            ("User-Agent", browserUserAgent),
+            ("compress", "gzip"),
+            ("room_id", roomId),
+            ("internal_ext", fetchRes.internalExt),
+            ("cursor", fetchRes.cursor)
         ]
-        for (k, v) in fetchRes.routeParams where !v.isEmpty {
-            params[k] = v
+        for (k, v) in fetchRes.routeParams.sorted(by: { $0.key < $1.key }) where !v.isEmpty {
+            upsertQueryParam(&params, key: k, value: v)
         }
 
-        var comps = URLComponents(string: pushServer)
-        comps?.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
-        guard let base = comps?.url else {
-            throw TikTokLiveError.message("Địa chỉ WebSocket TikTok không hợp lệ.")
-        }
-        let finalStr = base.absoluteString + "&version_code=270000"
+        let sep = pushServer.contains("?") ? "&" : "?"
+        let finalStr = "\(pushServer)\(sep)\(buildQueryString(params))&version_code=270000"
         guard let finalURL = URL(string: finalStr) else {
             throw TikTokLiveError.message("Địa chỉ WebSocket TikTok không hợp lệ.")
         }

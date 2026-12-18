@@ -227,7 +227,7 @@ final class WindXEventEngine {
 
         if key.contains("follow") || pattern.contains("follow") || pattern.contains("theo dõi") || event.followType > 0 || event.action == 1 {
             return processFollow(user: event.user, common: event.common, isSimulated: isSimulated, isTimerRunning: isTimerRunning, config: followCfg)
-        } else if key.contains("share") || pattern.contains("share") || pattern.contains("chia sẻ") || event.action == 3 {
+        } else if key.contains("share") || pattern.contains("share") || pattern.contains("chia sẻ") || event.action == 3 || event.shareType > 0 {
             scheduleShare(user: event.user, common: event.common, isSimulated: isSimulated, isTimerRunning: isTimerRunning, config: shareCfg, onTriggered: onShareTriggered)
         }
         return nil

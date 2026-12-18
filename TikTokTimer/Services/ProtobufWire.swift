@@ -451,6 +451,7 @@ struct ProtoLikeEvent {
 struct ProtoSocialEvent {
     var common: ProtoCommonData?
     var user: ProtoUser?
+    var shareType: Int = 0
     var action: Int64 = 0
     var followType: Int = 0
 
@@ -465,6 +466,7 @@ struct ProtoSocialEvent {
             switch (field, wt) {
             case (1, 2): ev.common = ProtoCommonData.decode(reader.readBytes())
             case (2, 2): ev.user = ProtoUser.decode(reader.readBytes())
+            case (3, 0): ev.shareType = Int(reader.readInt32())
             case (4, 0): ev.action = reader.readSignedInt64()
             case (13, 0): ev.followType = Int(reader.readInt32())
             default: reader.skipField(wireType: wt)
@@ -486,7 +488,7 @@ struct ProtoRoomUserEvent {
             let field = Int(tag >> 3)
             let wt = Int(tag & 7)
             switch (field, wt) {
-            case (3, 0): ev.total = Int(clamping: reader.readSignedInt64())
+            case (2, 0): ev.total = Int(clamping: reader.readSignedInt64())
             default: reader.skipField(wireType: wt)
             }
         }
