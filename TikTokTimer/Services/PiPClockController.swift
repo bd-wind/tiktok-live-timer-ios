@@ -60,12 +60,14 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
     private let snapshotLock = NSLock()
     private var latestSnapshot = ClockRenderSnapshot.initial
     private var silentPlayer: AVAudioPlayer?
+    private var isLiveConnected = false
 
-    private let frameWidth = 640
-    private let frameHeight = 360
+    private let frameWidth = 720
+    private let frameHeight = 405
 
     override init() {
         super.init()
+        FontHelper.registerBundledFonts()
         setupPixelBufferPool()
         setupSilentKeepAliveAudio()
         DispatchQueue.main.async { [weak self] in
@@ -78,6 +80,24 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
         renderTimer?.cancel()
         silentPlayer?.stop()
         possibleObservation?.invalidate()
+    }
+
+    func setLiveConnected(_ connected: Bool) {
+        isLiveConnected = connected
+        DispatchQueue.main.async { [weak self] in
+            self?.updateKeepAliveAudio()
+        }
+    }
+
+    private func updateKeepAliveAudio() {
+        if isPiPActive || isLiveConnected {
+            activateAudioSession()
+            if let sp = silentPlayer, !sp.isPlaying {
+                sp.play()
+            }
+        } else {
+            silentPlayer?.stop()
+        }
     }
 
     func updateSnapshot(_ snapshot: ClockRenderSnapshot) {
@@ -367,8 +387,8 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
             }
         }
 
-        // Vẽ khung bo góc + phát sáng
-        let cardRect = rect.insetBy(dx: 14, dy: 14)
+        // Vẽ khung bo góc + phát sáng (đã bỏ dòng chữ ĐANG CHẠY/TẠM DỪNG)
+        let cardRect = rect.insetBy(dx: 12, dy: 12)
         let cardPath = UIBezierPath(roundedRect: cardRect, cornerRadius: 28)
         UIColor(red: 22.0/255.0, green: 26.0/255.0, blue: 38.0/255.0, alpha: 1.0).setFill()
         cardPath.fill()
@@ -376,27 +396,102 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
         cardPath.lineWidth = activeEffect ? 5.0 : 2.5
         cardPath.stroke()
 
-        // Thanh trạng thái trên cùng nhỏ gọn
-        let statusDotColor = snapshot.running
-            ? UIColor(red: 34.0/255.0, green: 197.0/255.0, blue: 94.0/255.0, alpha: 1.0)
-            : UIColor(red: 245.0/255.0, green: 158.0/255.0, blue: 11.0/255.0, alpha: 1.0)
-        statusDotColor.setFill()
-        ctx.fillEllipse(in: CGRect(x: 36, y: 34, width: 14, height: 14))
-
-        let statusText = snapshot.running ? "ĐANG CHẠY" : "TẠM DỪNG"
-        let statusAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 20, weight: .bold),
-            .foregroundColor: UIColor(white: 0.78, alpha: 1.0)
-        ]
-        (statusText as NSString).draw(at: CGPoint(x: 58, y: 29), withAttributes: statusAttrs)
-
-        // Đồng hồ trung tâm siêu to (dịch lên một chút để nhường chỗ delta popup bên dưới nếu có)
-        let timeStr = TimeFormatting.formatMs(rem)
-        let fontSize = 104.0 * scale
-        let clockFont = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .heavy)
         let para = NSMutableParagraphStyle()
         para.alignment = .center
 
+        let rows = GiftGridLayout.splitIntoRows(snapshot.giftBadges)
+        let clockBaseFont: CGFloat
+        let clockCenterY: CGFloat
+
+        if rows.isEmpty {
+            clockBaseFont = 90.0
+            clockCenterY = CGFloat(height) / 2.0
+        } else {
+            let maxCols = max(1, rows.map(\.count).max() ?? 1)
+            let topPadding: CGFloat
+            let rowPitch: CGFloat
+            let iconSize: CGFloat
+            let labelFontSize: CGFloat
+            let maxSlotCap: CGFloat
+
+            if rows.count == 1 {
+                topPadding = 28.0
+                rowPitch = 150.0
+                iconSize = maxCols <= 4 ? 92.0 : 78.0
+                labelFontSize = maxCols <= 4 ? 32.0 : 28.0
+                maxSlotCap = 150.0
+                clockCenterY = 308.0
+                clockBaseFont = 82.0
+            } else if rows.count == 2 {
+                topPadding = 22.0
+                rowPitch = 110.0
+                iconSize = maxCols <= 6 ? 62.0 : 54.0
+                labelFontSize = maxCols <= 6 ? 22.0 : 20.0
+                maxSlotCap = 116.0
+                clockCenterY = 318.0
+                clockBaseFont = 74.0
+            } else {
+                topPadding = 20.0
+                rowPitch = 80.0
+                iconSize = 44.0
+                labelFontSize = 17.0
+                maxSlotCap = 94.0
+                clockCenterY = 330.0
+                clockBaseFont = 64.0
+            }
+
+            let usableWidth = CGFloat(width) - 56.0
+            let slotWidth = min(maxSlotCap, usableWidth / CGFloat(maxCols))
+            let badgeFont = FontHelper.luckiestGuyUIFont(size: labelFontSize)
+            let badgePara = NSMutableParagraphStyle()
+            badgePara.alignment = .center
+            badgePara.lineBreakMode = .byTruncatingTail
+
+            for (rIdx, row) in rows.enumerated() {
+                let rowTopY = topPadding + CGFloat(rIdx) * rowPitch
+                let rowTotalWidth = CGFloat(row.count) * slotWidth
+                let startX = CGFloat(width) / 2.0 - rowTotalWidth / 2.0
+
+                for (cIdx, badge) in row.enumerated() {
+                    let cx = startX + (CGFloat(cIdx) + 0.5) * slotWidth
+                    let iconBox = CGRect(x: cx - iconSize / 2.0, y: rowTopY, width: iconSize, height: iconSize)
+
+                    if let img = GiftImageCache.shared.cachedImage(primaryUrl: badge.iconUrl, fallbacks: badge.fallbackUrls) {
+                        img.draw(in: aspectFitRect(imageSize: img.size, in: iconBox))
+                    } else {
+                        let phPath = UIBezierPath(ovalIn: iconBox.insetBy(dx: 4, dy: 4))
+                        UIColor.white.withAlphaComponent(0.08).setFill()
+                        phPath.fill()
+                        UIColor.white.withAlphaComponent(0.18).setStroke()
+                        phPath.lineWidth = 1.5
+                        phPath.stroke()
+                    }
+
+                    let labelColor = badge.isPositive
+                        ? UIColor(red: 37.0/255.0, green: 244.0/255.0, blue: 238.0/255.0, alpha: 1.0)
+                        : UIColor(red: 254.0/255.0, green: 44.0/255.0, blue: 85.0/255.0, alpha: 1.0)
+                    let badgeAttrs: [NSAttributedString.Key: Any] = [
+                        .font: badgeFont,
+                        .foregroundColor: labelColor,
+                        .strokeColor: UIColor.black,
+                        .strokeWidth: -4.5,
+                        .paragraphStyle: badgePara
+                    ]
+                    let labelRect = CGRect(
+                        x: cx - (slotWidth + 8.0) / 2.0,
+                        y: rowTopY + iconSize + 2.0,
+                        width: slotWidth + 8.0,
+                        height: labelFontSize + 10.0
+                    )
+                    (badge.deltaText as NSString).draw(in: labelRect, withAttributes: badgeAttrs)
+                }
+            }
+        }
+
+        // Đồng hồ nhỏ gọn cân đối bên dưới dàn quà
+        let timeStr = TimeFormatting.formatMs(rem)
+        let fontSize = clockBaseFont * scale
+        let clockFont = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .heavy)
         let clockAttrs: [NSAttributedString.Key: Any] = [
             .font: clockFont,
             .foregroundColor: mainColor,
@@ -405,24 +500,58 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
         let clockSize = (timeStr as NSString).size(withAttributes: clockAttrs)
         let clockRect = CGRect(
             x: (CGFloat(width) - clockSize.width) / 2.0 + offsetX,
-            y: (CGFloat(height) - clockSize.height) / 2.0 + offsetY + 6,
+            y: clockCenterY - clockSize.height / 2.0 + offsetY,
             width: clockSize.width,
             height: clockSize.height
         )
         (timeStr as NSString).draw(in: clockRect, withAttributes: clockAttrs)
 
-        // Hiệu ứng delta (+01:00:00 / -01:00:00 / ↺ 00:01:00) nổi lên mượt
+        // Hiệu ứng delta (+01:00:00 / -01:00:00 / ↺ 00:01:00) nổi rõ ngay trên đồng hồ
         if activeEffect && !snapshot.lastEffectDeltaText.isEmpty {
             let popAlpha = CGFloat(max(0.0, min(1.0, (1.25 - age) * 1.4)))
-            let popY = CGFloat(height) * 0.21 - CGFloat(age * 16.0)
+            let pillW: CGFloat = 240.0
+            let pillH: CGFloat = 36.0
+            let popCenterY = max(40.0, clockCenterY - clockSize.height * 0.5 - 24.0 - CGFloat(age * 10.0))
+            let pillRect = CGRect(
+                x: (CGFloat(width) - pillW) / 2.0,
+                y: popCenterY - pillH / 2.0,
+                width: pillW,
+                height: pillH
+            )
+            let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 18.0)
+            UIColor(red: 12.0/255.0, green: 14.0/255.0, blue: 22.0/255.0, alpha: popAlpha * 0.92).setFill()
+            pillPath.fill()
+            mainColor.withAlphaComponent(popAlpha * 0.9).setStroke()
+            pillPath.lineWidth = 2.0
+            pillPath.stroke()
+
             let popAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 34, weight: .heavy),
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 22, weight: .heavy),
                 .foregroundColor: mainColor.withAlphaComponent(popAlpha),
                 .paragraphStyle: para
             ]
-            let popRect = CGRect(x: 20, y: popY, width: CGFloat(width - 40), height: 44)
-            (snapshot.lastEffectDeltaText as NSString).draw(in: popRect, withAttributes: popAttrs)
+            let popTextSize = (snapshot.lastEffectDeltaText as NSString).size(withAttributes: popAttrs)
+            let popTextRect = CGRect(
+                x: pillRect.minX,
+                y: pillRect.midY - popTextSize.height / 2.0,
+                width: pillRect.width,
+                height: popTextSize.height
+            )
+            (snapshot.lastEffectDeltaText as NSString).draw(in: popTextRect, withAttributes: popAttrs)
         }
+    }
+
+    private func aspectFitRect(imageSize: CGSize, in target: CGRect) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0 else { return target }
+        let scale = min(target.width / imageSize.width, target.height / imageSize.height)
+        let w = imageSize.width * scale
+        let h = imageSize.height * scale
+        return CGRect(
+            x: target.midX - w / 2.0,
+            y: target.midY - h / 2.0,
+            width: w,
+            height: h
+        )
     }
 
     // MARK: - AVPictureInPictureControllerDelegate
@@ -430,6 +559,7 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
         DispatchQueue.main.async {
             self.isPiPActive = true
             self.pipStatusText = "PiP đang bật nổi"
+            self.updateKeepAliveAudio()
             self.onPiPStateChanged?(true)
         }
     }
@@ -438,7 +568,7 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
         DispatchQueue.main.async {
             self.isPiPActive = false
             self.pipStatusText = "Sẵn sàng"
-            self.silentPlayer?.stop()
+            self.updateKeepAliveAudio()
             self.onPiPStateChanged?(false)
         }
     }
@@ -447,7 +577,7 @@ final class PiPClockController: NSObject, ObservableObject, AVPictureInPictureCo
         DispatchQueue.main.async {
             self.isPiPActive = false
             self.pipStatusText = "Không mở được PiP: \(error.localizedDescription)"
-            self.silentPlayer?.stop()
+            self.updateKeepAliveAudio()
             self.onPiPStateChanged?(false)
         }
     }

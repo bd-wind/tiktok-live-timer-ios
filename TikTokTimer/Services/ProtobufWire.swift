@@ -488,7 +488,59 @@ struct ProtoRoomUserEvent {
             let field = Int(tag >> 3)
             let wt = Int(tag & 7)
             switch (field, wt) {
-            case (2, 0): ev.total = Int(clamping: reader.readSignedInt64())
+            case (3, 0): ev.total = Int(clamping: reader.readSignedInt64())
+            default: reader.skipField(wireType: wt)
+            }
+        }
+        return ev
+    }
+}
+
+struct ProtoChatEvent {
+    var common: ProtoCommonData?
+    var user: ProtoUser?
+    var content: String = ""
+
+    static func decode(_ data: Data) -> ProtoChatEvent {
+        var ev = ProtoChatEvent()
+        let reader = ProtobufReader(data: data)
+        while reader.hasMore {
+            let tag = reader.readVarint64()
+            if tag == 0 { break }
+            let field = Int(tag >> 3)
+            let wt = Int(tag & 7)
+            switch (field, wt) {
+            case (1, 2): ev.common = ProtoCommonData.decode(reader.readBytes())
+            case (2, 2): ev.user = ProtoUser.decode(reader.readBytes())
+            case (3, 2): ev.content = reader.readString()
+            default: reader.skipField(wireType: wt)
+            }
+        }
+        return ev
+    }
+}
+
+struct ProtoMemberEvent {
+    var common: ProtoCommonData?
+    var user: ProtoUser?
+    var memberCount: Int = 0
+    var action: Int = 0
+    var actionDescription: String = ""
+
+    static func decode(_ data: Data) -> ProtoMemberEvent {
+        var ev = ProtoMemberEvent()
+        let reader = ProtobufReader(data: data)
+        while reader.hasMore {
+            let tag = reader.readVarint64()
+            if tag == 0 { break }
+            let field = Int(tag >> 3)
+            let wt = Int(tag & 7)
+            switch (field, wt) {
+            case (1, 2): ev.common = ProtoCommonData.decode(reader.readBytes())
+            case (2, 2): ev.user = ProtoUser.decode(reader.readBytes())
+            case (3, 0): ev.memberCount = Int(reader.readInt32())
+            case (10, 0): ev.action = Int(reader.readInt32())
+            case (11, 2): ev.actionDescription = reader.readString()
             default: reader.skipField(wireType: wt)
             }
         }

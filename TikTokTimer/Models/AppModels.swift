@@ -12,9 +12,10 @@ struct TikTokState: Codable, Equatable {
     var username: String
     var roomId: String
     var viewerCount: Int
+    var totalLikes: Int = 0
     var error: String
 
-    static let empty = TikTokState(status: "disconnected", username: "", roomId: "", viewerCount: 0, error: "")
+    static let empty = TikTokState(status: "disconnected", username: "", roomId: "", viewerCount: 0, totalLikes: 0, error: "")
 }
 
 struct GiftRule: Codable, Identifiable, Equatable {
@@ -95,6 +96,36 @@ struct LocalWorkspaceBackup: Codable {
     var cachedGifts: [GiftItem]?
 }
 
+struct PiPGiftBadge: Equatable {
+    var giftId: Int
+    var iconUrl: String
+    var fallbackUrls: [String]
+    var deltaText: String
+    var isPositive: Bool
+}
+
+enum LiveFeedEventKind: String, Equatable {
+    case chat
+    case gift
+    case follow
+    case share
+    case member
+}
+
+struct LiveFeedItem: Identifiable, Equatable {
+    let id: UUID
+    var kind: LiveFeedEventKind
+    var username: String
+    var text: String
+    var giftIcon: String
+    var giftName: String
+    var giftCount: Int
+    var deltaBadge: String
+    var deltaIsPositive: Bool
+    var streakKey: String
+    var timestamp: TimeInterval
+}
+
 struct ClockRenderSnapshot {
     var remainingMs: Double
     var running: Bool
@@ -104,6 +135,7 @@ struct ClockRenderSnapshot {
     var lastEffectDeltaText: String
     var lastEffectAt: TimeInterval
     var floorMs: Double = 60_000
+    var giftBadges: [PiPGiftBadge] = []
 
     static let initial = ClockRenderSnapshot(
         remainingMs: 3_600_000,
@@ -112,7 +144,9 @@ struct ClockRenderSnapshot {
         allowNegative: false,
         lastEffectKind: "",
         lastEffectDeltaText: "",
-        lastEffectAt: 0
+        lastEffectAt: 0,
+        floorMs: 60_000,
+        giftBadges: []
     )
 }
 
@@ -156,6 +190,49 @@ enum TimeFormatting {
         let m = (absVal % 3600) / 60
         let s = absVal % 60
         return String(format: "%@%02d:%02d:%02d", sign, h, m, s)
+    }
+
+    static func formatCompactRuleDelta(_ sec: Int) -> String {
+        let sign = sec >= 0 ? "+" : "-"
+        let a = abs(sec)
+        if a >= 3600 {
+            let h = a / 3600
+            let m = (a % 3600) / 60
+            let s = a % 60
+            if m == 0 && s == 0 {
+                return "\(sign)\(h)H"
+            } else if s == 0 {
+                return "\(sign)\(h)H\(m)P"
+            } else {
+                return "\(sign)\(h)H\(m)P\(s)S"
+            }
+        } else if a >= 60 {
+            let m = a / 60
+            let s = a % 60
+            if s == 0 {
+                return "\(sign)\(m)P"
+            } else {
+                return "\(sign)\(m)P\(s)S"
+            }
+        } else {
+            return "\(sign)\(a)S"
+        }
+    }
+
+    static func formatCount(_ n: Int) -> String {
+        let val = max(0, n)
+        if val < 10_000 {
+            let fmt = NumberFormatter()
+            fmt.numberStyle = .decimal
+            fmt.groupingSeparator = "."
+            return fmt.string(from: NSNumber(value: val)) ?? "\(val)"
+        }
+        if val < 1_000_000 {
+            let s = String(format: "%.1f", Double(val) / 1000.0)
+            return (s.hasSuffix(".0") ? String(s.dropLast(2)) : s) + "K"
+        }
+        let s = String(format: "%.1f", Double(val) / 1_000_000.0)
+        return (s.hasSuffix(".0") ? String(s.dropLast(2)) : s) + "M"
     }
 
     static func normalizeViText(_ text: String) -> String {

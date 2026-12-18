@@ -24,6 +24,8 @@ final class AppViewModel: ObservableObject {
     @Published var usernameInput = ""
     @Published var tiktokState = TikTokState.empty
     @Published var isConnectingTikTok = false
+    @Published var liveFeed: [LiveFeedItem] = []
+    @Published var liveFeedVersion: Int = 0
 
     // Rules, Gifts, Sounds, Interactions
     @Published var rules: [GiftRule] = []
@@ -51,9 +53,14 @@ final class AppViewModel: ObservableObject {
     private var lastActiveEffectTimestamp: TimeInterval = 0
     private var tickTimer: Timer?
     private var toastTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempt = 0
+    private var cachedGiftBadges: [PiPGiftBadge] = []
+    private var lastFeedSocialTs: [String: Double] = [:]
     private var isBooted = false
 
     init() {
+        FontHelper.registerBundledFonts()
         self.deviceId = keychain.getOrCreateDeviceId()
         self.sounds = store.builtInSounds()
 
@@ -61,6 +68,52 @@ final class AppViewModel: ObservableObject {
 
         Task {
             await startupAuthCheck()
+        }
+    }
+
+    private func displayName(from user: ProtoUser?) -> String {
+        guard let u = user else { return "Người xem" }
+        let nick = u.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !nick.isEmpty { return nick }
+        let disp = u.displayId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !disp.isEmpty { return disp }
+        if !u.id.isEmpty && u.id != "0" { return u.id }
+        return "Người xem"
+    }
+
+    private func appendFeedItem(_ item: LiveFeedItem) {
+        if item.kind == .gift && !item.streakKey.isEmpty {
+            let searchStart = max(0, liveFeed.count - 40)
+            for idx in stride(from: liveFeed.count - 1, through: searchStart, by: -1) {
+                if liveFeed[idx].kind == .gift && liveFeed[idx].streakKey == item.streakKey {
+                    liveFeed[idx].giftCount = max(liveFeed[idx].giftCount, item.giftCount)
+                    liveFeed[idx].timestamp = item.timestamp
+                    if !item.deltaBadge.isEmpty {
+                        liveFeed[idx].deltaBadge = item.deltaBadge
+                        liveFeed[idx].deltaIsPositive = item.deltaIsPositive
+                    }
+                    liveFeedVersion += 1
+                    return
+                }
+            }
+        }
+        liveFeed.append(item)
+        if liveFeed.count > 250 {
+            liveFeed.removeFirst(liveFeed.count - 250)
+        }
+        liveFeedVersion += 1
+    }
+
+    private func findRuleForGiftFeed(giftId: Int, rawName: String, resolvedName: String) -> GiftRule? {
+        if giftId > 0, let byId = rules.first(where: { $0.giftId == giftId }) {
+            return byId
+        }
+        let nRes = windxEngine.normalizeVnStr(resolvedName)
+        let nRaw = windxEngine.normalizeVnStr(rawName)
+        return rules.first { rule in
+            let nRule = windxEngine.normalizeVnStr(rule.giftName)
+            guard !nRule.isEmpty else { return false }
+            return nRule == nRes || (!nRaw.isEmpty && nRule == nRaw)
         }
     }
 
@@ -81,10 +134,45 @@ final class AppViewModel: ObservableObject {
             ) {
                 self.applyTriggerAction(action, allowWhilePaused: false)
             }
+
+            let giftIdNum = ev.giftId > 0 ? ev.giftId : (ev.gift?.id ?? 0)
+            let catalogGift = self.allGifts.first(where: { $0.id == giftIdNum })
+            let rawName = (ev.gift?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = (catalogGift?.name ?? (rawName.isEmpty ? (ev.gift?.describe ?? "Quà #\(giftIdNum)") : rawName))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let matchedRule = self.findRuleForGiftFeed(giftId: giftIdNum, rawName: rawName, resolvedName: resolvedName)
+            let iconUrl = !(matchedRule?.giftIcon.isEmpty ?? true) ? (matchedRule?.giftIcon ?? "") : (catalogGift?.icon ?? "")
+            if !iconUrl.isEmpty {
+                GiftImageCache.shared.prefetchUrl(iconUrl)
+            }
+
+            let uidRaw = ev.user?.displayId.isEmpty == false ? ev.user!.displayId : (ev.user?.id ?? "anon")
+            let streakKey = (!ev.groupId.isEmpty && ev.groupId != "0") ? "\(uidRaw)_\(ev.groupId)" : ""
+            let badge = matchedRule.map { TimeFormatting.formatCompactRuleDelta($0.deltaSeconds) } ?? ""
+            let badgePos = (matchedRule?.deltaSeconds ?? 1) >= 0
+
+            self.appendFeedItem(LiveFeedItem(
+                id: UUID(),
+                kind: .gift,
+                username: self.displayName(from: ev.user),
+                text: "",
+                giftIcon: iconUrl,
+                giftName: resolvedName,
+                giftCount: max(1, ev.repeatCount),
+                deltaBadge: badge,
+                deltaIsPositive: badgePos,
+                streakKey: streakKey,
+                timestamp: Date().timeIntervalSince1970
+            ))
         }
 
         liveClient.onLike = { [weak self] ev in
             guard let self = self else { return }
+            if ev.total > 0 {
+                self.tiktokState.totalLikes = max(self.tiktokState.totalLikes, ev.total)
+            } else {
+                self.tiktokState.totalLikes += max(1, ev.count)
+            }
             if let action = self.windxEngine.processLike(
                 event: ev,
                 isSimulated: false,
@@ -109,21 +197,96 @@ final class AppViewModel: ObservableObject {
             ) {
                 self.applyTriggerAction(followAction, allowWhilePaused: false)
             }
+
+            let sKey = (ev.common?.displayText?.key ?? "").lowercased()
+            let sPat = (ev.common?.displayText?.defaultPattern ?? "").lowercased()
+            let uname = self.displayName(from: ev.user)
+            let uidKey = (ev.user?.id.isEmpty == false ? ev.user!.id : uname).lowercased()
+            let nowMs = Date().timeIntervalSince1970 * 1000.0
+            if self.lastFeedSocialTs.count > 200 {
+                self.lastFeedSocialTs = self.lastFeedSocialTs.filter { nowMs - $0.value < 5000.0 }
+            }
+
+            if sKey.contains("follow") || sPat.contains("follow") || sPat.contains("theo dõi") || ev.followType > 0 || ev.action == 1 {
+                let dKey = "f_\(uidKey)"
+                if (nowMs - (self.lastFeedSocialTs[dKey] ?? 0)) >= 1500.0 {
+                    self.lastFeedSocialTs[dKey] = nowMs
+                    self.appendFeedItem(LiveFeedItem(
+                        id: UUID(), kind: .follow, username: uname, text: "đã follow chủ phòng",
+                        giftIcon: "", giftName: "", giftCount: 0, deltaBadge: "", deltaIsPositive: true,
+                        streakKey: "", timestamp: Date().timeIntervalSince1970
+                    ))
+                }
+            } else if sKey.contains("share") || sPat.contains("share") || sPat.contains("chia sẻ") || ev.action == 3 || ev.shareType > 0 {
+                let dKey = "s_\(uidKey)"
+                if (nowMs - (self.lastFeedSocialTs[dKey] ?? 0)) >= 1500.0 {
+                    self.lastFeedSocialTs[dKey] = nowMs
+                    self.appendFeedItem(LiveFeedItem(
+                        id: UUID(), kind: .share, username: uname, text: "đã chia sẻ phiên LIVE",
+                        giftIcon: "", giftName: "", giftCount: 0, deltaBadge: "", deltaIsPositive: true,
+                        streakKey: "", timestamp: Date().timeIntervalSince1970
+                    ))
+                }
+            }
+        }
+
+        liveClient.onChat = { [weak self] ev in
+            guard let self = self else { return }
+            let text = ev.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            self.appendFeedItem(LiveFeedItem(
+                id: UUID(),
+                kind: .chat,
+                username: self.displayName(from: ev.user),
+                text: text,
+                giftIcon: "",
+                giftName: "",
+                giftCount: 0,
+                deltaBadge: "",
+                deltaIsPositive: true,
+                streakKey: "",
+                timestamp: Date().timeIntervalSince1970
+            ))
+        }
+
+        liveClient.onMember = { [weak self] ev in
+            guard let self = self else { return }
+            if ev.memberCount > 0 {
+                self.tiktokState.viewerCount = ev.memberCount
+            }
+            self.appendFeedItem(LiveFeedItem(
+                id: UUID(),
+                kind: .member,
+                username: self.displayName(from: ev.user),
+                text: "đã vào phòng LIVE",
+                giftIcon: "",
+                giftName: "",
+                giftCount: 0,
+                deltaBadge: "",
+                deltaIsPositive: true,
+                streakKey: "",
+                timestamp: Date().timeIntervalSince1970
+            ))
         }
 
         liveClient.onViewerCount = { [weak self] viewers in
             guard let self = self else { return }
-            self.tiktokState.viewerCount = viewers
+            if viewers >= 0 {
+                self.tiktokState.viewerCount = viewers
+            }
         }
 
         liveClient.onStreamEnd = { [weak self] reason in
             guard let self = self else { return }
+            self.reconnectTask?.cancel()
+            self.reconnectTask = nil
+            self.pipController.setLiveConnected(false)
             self.handleLiveEndedOrDisconnected(reason: reason)
         }
 
         liveClient.onDisconnected = { [weak self] reason in
             guard let self = self else { return }
-            self.handleLiveEndedOrDisconnected(reason: reason)
+            self.scheduleAutoReconnect(reason: reason)
         }
     }
 
@@ -180,9 +343,16 @@ final class AppViewModel: ObservableObject {
     }
 
     func switchToAnotherKey() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        pipController.setLiveConnected(false)
         liveClient.disconnect(reason: nil)
         windxEngine.resetSession(connectedAtMs: 0)
         tiktokState = .empty
+        liveFeed.removeAll()
+        liveFeedVersion += 1
+        cachedGiftBadges = []
         tickTimer?.invalidate()
         tickTimer = nil
         fifoPlayer.clearQueue()
@@ -232,7 +402,7 @@ final class AppViewModel: ObservableObject {
     private func loadWorkspaceForKey(_ key: String) {
         if let backup = store.load(forKey: key) {
             usernameInput = backup.username
-            tiktokState = TikTokState(status: "disconnected", username: backup.username, roomId: "", viewerCount: 0, error: "")
+            tiktokState = TikTokState(status: "disconnected", username: backup.username, roomId: "", viewerCount: 0, totalLikes: 0, error: "")
             defaultSeconds = max(1, backup.defaultSeconds)
             allowNegative = backup.allowNegative
             rules = backup.rules
@@ -270,6 +440,29 @@ final class AppViewModel: ObservableObject {
             isRunning = false
             activeEffect = nil
             saveLocalSnapshot()
+        }
+        syncGiftBadgesToPiP()
+    }
+
+    func syncGiftBadgesToPiP() {
+        cachedGiftBadges = rules.map { rule in
+            let matched = allGifts.first(where: { $0.id == rule.giftId })
+            var urls = matched?.iconUrls ?? []
+            if !rule.giftIcon.isEmpty && !urls.contains(rule.giftIcon) {
+                urls.insert(rule.giftIcon, at: 0)
+            }
+            return PiPGiftBadge(
+                giftId: rule.giftId,
+                iconUrl: rule.giftIcon.isEmpty ? (matched?.icon ?? "") : rule.giftIcon,
+                fallbackUrls: urls,
+                deltaText: TimeFormatting.formatCompactRuleDelta(rule.deltaSeconds),
+                isPositive: rule.deltaSeconds >= 0
+            )
+        }
+        GiftImageCache.shared.prefetch(badges: cachedGiftBadges) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.updateClockDisplayAndPiP()
+            }
         }
         updateClockDisplayAndPiP()
     }
@@ -349,7 +542,9 @@ final class AppViewModel: ObservableObject {
             allowNegative: allowNegative,
             lastEffectKind: activeEffect?.kind ?? "",
             lastEffectDeltaText: activeEffect?.deltaText ?? "",
-            lastEffectAt: lastActiveEffectTimestamp
+            lastEffectAt: lastActiveEffectTimestamp,
+            floorMs: floorMs,
+            giftBadges: cachedGiftBadges
         )
         pipController.updateSnapshot(snap)
     }
@@ -446,20 +641,29 @@ final class AppViewModel: ObservableObject {
             showToast("Hãy nhập ID TikTok trước")
             return
         }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        lastFeedSocialTs.removeAll()
+        liveFeed.removeAll()
+        liveFeedVersion += 1
+
         usernameInput = cleaned
         isConnectingTikTok = true
-        tiktokState = TikTokState(status: "connecting", username: cleaned, roomId: "", viewerCount: 0, error: "")
+        tiktokState = TikTokState(status: "connecting", username: cleaned, roomId: "", viewerCount: 0, totalLikes: 0, error: "")
         saveLocalSnapshot()
 
         do {
-            let roomId = try await liveClient.connect(rawUsername: cleaned)
+            let res = try await liveClient.connect(rawUsername: cleaned)
             windxEngine.resetSession(connectedAtMs: Date().timeIntervalSince1970 * 1000.0)
-            tiktokState = TikTokState(status: "connected", username: cleaned, roomId: roomId, viewerCount: 0, error: "")
+            tiktokState = TikTokState(status: "connected", username: cleaned, roomId: res.roomId, viewerCount: res.initialViewers, totalLikes: 0, error: "")
+            pipController.setLiveConnected(true)
             isConnectingTikTok = false
             saveLocalSnapshot()
             showToast("Đã kết nối @\(cleaned)")
         } catch {
-            tiktokState = TikTokState(status: "error", username: cleaned, roomId: "", viewerCount: 0, error: error.localizedDescription)
+            pipController.setLiveConnected(false)
+            tiktokState = TikTokState(status: "error", username: cleaned, roomId: "", viewerCount: 0, totalLikes: 0, error: error.localizedDescription)
             isConnectingTikTok = false
             saveLocalSnapshot()
             showToast(error.localizedDescription)
@@ -467,10 +671,67 @@ final class AppViewModel: ObservableObject {
     }
 
     func disconnectTikTok() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        pipController.setLiveConnected(false)
         liveClient.disconnect(reason: nil)
         windxEngine.resetSession(connectedAtMs: 0)
-        tiktokState = TikTokState(status: "disconnected", username: usernameInput, roomId: "", viewerCount: 0, error: "")
+        tiktokState = TikTokState(status: "disconnected", username: usernameInput, roomId: "", viewerCount: 0, totalLikes: tiktokState.totalLikes, error: "")
         saveLocalSnapshot()
+    }
+
+    private func scheduleAutoReconnect(reason: String) {
+        let targetUser = (tiktokState.username.isEmpty ? usernameInput : tiktokState.username)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetUser.isEmpty else {
+            pipController.setLiveConnected(false)
+            handleLiveEndedOrDisconnected(reason: reason)
+            return
+        }
+
+        reconnectTask?.cancel()
+        let delays: [UInt64] = [2, 4, 6, 10]
+        reconnectTask = Task { [weak self] in
+            guard let self = self else { return }
+            var lastReason = reason
+            for (idx, delaySec) in delays.enumerated() {
+                if Task.isCancelled { return }
+                let attempt = idx + 1
+                self.reconnectAttempt = attempt
+                self.tiktokState.status = "connecting"
+                self.tiktokState.error = "Mất kết nối, đang tự kết nối lại (\(attempt)/\(delays.count))..."
+                try? await Task.sleep(nanoseconds: delaySec * 1_000_000_000)
+                if Task.isCancelled { return }
+
+                do {
+                    let res = try await self.liveClient.connect(rawUsername: targetUser)
+                    if Task.isCancelled { return }
+                    self.windxEngine.resetSession(connectedAtMs: Date().timeIntervalSince1970 * 1000.0)
+                    self.reconnectAttempt = 0
+                    self.tiktokState = TikTokState(
+                        status: "connected",
+                        username: targetUser,
+                        roomId: res.roomId,
+                        viewerCount: max(self.tiktokState.viewerCount, res.initialViewers),
+                        totalLikes: self.tiktokState.totalLikes,
+                        error: ""
+                    )
+                    self.pipController.setLiveConnected(true)
+                    self.saveLocalSnapshot()
+                    self.showToast("Đã tự kết nối lại @\(targetUser)")
+                    return
+                } catch {
+                    lastReason = error.localizedDescription
+                }
+            }
+            if !Task.isCancelled {
+                self.reconnectAttempt = 0
+                self.pipController.setLiveConnected(false)
+                self.handleLiveEndedOrDisconnected(reason: lastReason)
+                self.showToast(lastReason)
+            }
+        }
     }
 
     private func handleLiveEndedOrDisconnected(reason: String) {
@@ -485,6 +746,7 @@ final class AppViewModel: ObservableObject {
 
     func loadGifts(forceRefresh: Bool) async {
         if !forceRefresh && !allGifts.isEmpty {
+            syncGiftBadgesToPiP()
             return
         }
         isLoadingGifts = true
@@ -494,6 +756,7 @@ final class AppViewModel: ObservableObject {
         do {
             let list = try await liveClient.fetchAvailableGifts()
             allGifts = list
+            syncGiftBadgesToPiP()
             saveLocalSnapshot()
             if forceRefresh {
                 showToast("Đã tải \(list.count) quà tặng TikTok")
@@ -534,12 +797,14 @@ final class AppViewModel: ObservableObject {
         } else {
             rules.append(rule)
         }
+        syncGiftBadgesToPiP()
         saveLocalSnapshot()
         showToast("Đã lưu: \(rule.giftName)")
     }
 
     func deleteGiftRule(giftId: Int) {
         rules.removeAll { $0.giftId == giftId }
+        syncGiftBadgesToPiP()
         saveLocalSnapshot()
     }
 
@@ -571,7 +836,21 @@ final class AppViewModel: ObservableObject {
         ev.giftId = rule.giftId
         ev.repeatCount = 1
         ev.gift = meta
-        ev.user = ProtoUser(id: "test_user", nickname: "Test", displayId: "test_user", secUid: "")
+        ev.user = ProtoUser(id: "test_user", nickname: "TestUser", displayId: "test_user", secUid: "")
+
+        appendFeedItem(LiveFeedItem(
+            id: UUID(),
+            kind: .gift,
+            username: "TestUser",
+            text: "",
+            giftIcon: rule.giftIcon,
+            giftName: rule.giftName,
+            giftCount: 1,
+            deltaBadge: TimeFormatting.formatCompactRuleDelta(rule.deltaSeconds),
+            deltaIsPositive: rule.deltaSeconds >= 0,
+            streakKey: "",
+            timestamp: Date().timeIntervalSince1970
+        ))
 
         if let action = windxEngine.processGift(event: ev, isSimulated: true, isTimerRunning: isRunning, rules: rules, catalog: allGifts) {
             applyTriggerAction(action, allowWhilePaused: true)
@@ -579,6 +858,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func sendTestLike() {
+        tiktokState.totalLikes += 12
         var ev = ProtoLikeEvent()
         ev.count = 12
         ev.user = ProtoUser(id: "test_liker", nickname: "TestLiker", displayId: "test_liker", secUid: "")
@@ -591,7 +871,12 @@ final class AppViewModel: ObservableObject {
     }
 
     func sendTestFollow() {
-        let testUser = ProtoUser(id: "test_follower_\(Int.random(in: 100...999))", nickname: "Test", displayId: "test_follower_\(Int.random(in: 100...999))", secUid: "")
+        let testUser = ProtoUser(id: "test_follower_\(Int.random(in: 100...999))", nickname: "Khách Test", displayId: "test_follower_\(Int.random(in: 100...999))", secUid: "")
+        appendFeedItem(LiveFeedItem(
+            id: UUID(), kind: .follow, username: "Khách Test", text: "đã follow chủ phòng",
+            giftIcon: "", giftName: "", giftCount: 0, deltaBadge: "", deltaIsPositive: true,
+            streakKey: "", timestamp: Date().timeIntervalSince1970
+        ))
         if let action = windxEngine.processFollow(user: testUser, common: nil, isSimulated: true, isTimerRunning: isRunning, config: interactions.follow) {
             applyTriggerAction(action, allowWhilePaused: true)
             showToast("Đã test Follow")
@@ -599,7 +884,12 @@ final class AppViewModel: ObservableObject {
     }
 
     func sendTestShare() {
-        let testUser = ProtoUser(id: "test_sharer_\(Int.random(in: 100...999))", nickname: "Test", displayId: "test_sharer_\(Int.random(in: 100...999))", secUid: "")
+        let testUser = ProtoUser(id: "test_sharer_\(Int.random(in: 100...999))", nickname: "Khách Share", displayId: "test_sharer_\(Int.random(in: 100...999))", secUid: "")
+        appendFeedItem(LiveFeedItem(
+            id: UUID(), kind: .share, username: "Khách Share", text: "đã chia sẻ phiên LIVE",
+            giftIcon: "", giftName: "", giftCount: 0, deltaBadge: "", deltaIsPositive: true,
+            streakKey: "", timestamp: Date().timeIntervalSince1970
+        ))
         windxEngine.scheduleShare(user: testUser, common: nil, isSimulated: true, isTimerRunning: isRunning, config: interactions.share) { [weak self] action in
             self?.applyTriggerAction(action, allowWhilePaused: true)
         }

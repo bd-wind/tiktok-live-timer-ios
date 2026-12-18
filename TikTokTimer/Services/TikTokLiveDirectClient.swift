@@ -39,10 +39,17 @@ private struct EulerRoomIdResponse: Decodable {
     let message: String?
 }
 
+struct LiveConnectResult {
+    let roomId: String
+    let initialViewers: Int
+}
+
 final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     var onGift: ((ProtoGiftEvent) -> Void)?
     var onLike: ((ProtoLikeEvent) -> Void)?
     var onSocial: ((ProtoSocialEvent) -> Void)?
+    var onChat: ((ProtoChatEvent) -> Void)?
+    var onMember: ((ProtoMemberEvent) -> Void)?
     var onViewerCount: ((Int) -> Void)?
     var onStreamEnd: ((String) -> Void)?
     var onDisconnected: ((String) -> Void)?
@@ -54,7 +61,8 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
 
     private var wsSession: URLSession?
     private var wsTask: URLSessionWebSocketTask?
-    private var heartbeatTimer: Timer?
+    private let hbQueue = DispatchQueue(label: "com.tiktoktimer.ws.hb")
+    private var heartbeatSource: DispatchSourceTimer?
     private var openContinuation: CheckedContinuation<Void, Error>?
     private let contLock = NSLock()
     private var isManualDisconnect = false
@@ -170,7 +178,7 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     // MARK: - Connect Direct TikTok LIVE WebSocket
-    func connect(rawUsername: String) async throws -> String {
+    func connect(rawUsername: String) async throws -> LiveConnectResult {
         let username = rawUsername
             .replacingOccurrences(of: "https://www.tiktok.com/", with: "")
             .replacingOccurrences(of: "/live", with: "")
@@ -184,8 +192,9 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
         disconnect(reason: nil)
         isManualDisconnect = false
 
-        // Bước 1: Lấy Room ID (HTML -> TikTok API Live -> EulerStream)
-        var roomIdStr = try await resolveRoomId(username: username)
+        // Bước 1: Lấy Room ID + số người xem ban đầu (TikTok API Live -> HTML -> EulerStream)
+        let resolved = try await resolveRoomId(username: username)
+        var roomIdStr = resolved.roomId
 
         // Bước 2: Xin WebSocket URL đã ký từ EulerStream kèm API Key ẩn
         let (fetchRes, anonCookie, overrideRoomId) = try await fetchSignedWebSocket(roomId: roomIdStr)
@@ -220,6 +229,7 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
         self.wsSession = newWsSession
 
         let task = newWsSession.webSocketTask(with: wsReq)
+        task.maximumMessageSize = 4 * 1024 * 1024
         self.wsTask = task
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -234,18 +244,16 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
         let enterFrame = ProtoWebcastFrames.encodeImEnterRoom(roomId: numericRoomId, enterUniqueId: enterUniqueId)
         try? await task.send(.data(enterFrame))
 
-        startHeartbeatLoop()
+        startHeartbeatLoop(for: task)
         receiveLoop(for: task)
 
-        return roomIdStr
+        return LiveConnectResult(roomId: roomIdStr, initialViewers: resolved.initialViewers)
     }
 
     func disconnect(reason: String? = nil) {
         isManualDisconnect = (reason == nil)
-        DispatchQueue.main.async { [weak self] in
-            self?.heartbeatTimer?.invalidate()
-            self?.heartbeatTimer = nil
-        }
+        heartbeatSource?.cancel()
+        heartbeatSource = nil
 
         contLock.lock()
         let cont = openContinuation
@@ -255,12 +263,15 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
             cont.resume(throwing: TikTokLiveError.message(reason ?? "Đã hủy kết nối."))
         }
 
-        wsTask?.cancel(with: .goingAway, reason: nil)
+        let oldTask = wsTask
+        let oldSession = wsSession
         wsTask = nil
-        wsSession?.invalidateAndCancel()
         wsSession = nil
 
-        if let reason = reason {
+        oldTask?.cancel(with: .goingAway, reason: nil)
+        oldSession?.invalidateAndCancel()
+
+        if let reason = reason, oldTask != nil {
             DispatchQueue.main.async { [weak self] in
                 self?.onDisconnected?(reason)
             }
@@ -268,18 +279,18 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     // MARK: - Resolve Room ID
-    private func resolveRoomId(username: String) async throws -> String {
-        if let rid = try? await resolveRoomIdFromHtml(username: username), !rid.isEmpty {
-            return rid
+    private func resolveRoomId(username: String) async throws -> LiveConnectResult {
+        if let res = try? await resolveRoomIdFromTikTokApi(username: username), !res.roomId.isEmpty {
+            return res
         }
-        if let rid = try? await resolveRoomIdFromTikTokApi(username: username), !rid.isEmpty {
-            return rid
+        if let res = try? await resolveRoomIdFromHtml(username: username), !res.roomId.isEmpty {
+            return res
         }
         return try await resolveRoomIdFromEuler(username: username)
     }
 
-    private func resolveRoomIdFromHtml(username: String) async throws -> String {
-        guard let url = URL(string: "https://www.tiktok.com/@\(username)/live") else { return "" }
+    private func resolveRoomIdFromHtml(username: String) async throws -> LiveConnectResult? {
+        guard let url = URL(string: "https://www.tiktok.com/@\(percentEncodeQuery(username))/live") else { return nil }
         var req = URLRequest(url: url)
         req.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("vi-VN,vi;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
@@ -289,7 +300,7 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
         guard let html = String(data: data, encoding: .utf8),
               let startRange = html.range(of: "<script id=\"SIGI_STATE\" type=\"application/json\">"),
               let endRange = html.range(of: "</script>", range: startRange.upperBound..<html.endIndex) else {
-            return ""
+            return nil
         }
 
         let jsonStr = String(html[startRange.upperBound..<endRange.lowerBound])
@@ -300,12 +311,13 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
               let user = info["user"] as? [String: Any],
               let roomId = user["roomId"] as? String,
               !roomId.isEmpty else {
-            return ""
+            return nil
         }
-        return roomId
+        let viewers = ((info["liveRoom"] as? [String: Any])?["liveRoomStats"] as? [String: Any])?["userCount"] as? NSNumber
+        return LiveConnectResult(roomId: roomId, initialViewers: viewers?.intValue ?? 0)
     }
 
-    private func resolveRoomIdFromTikTokApi(username: String) async throws -> String {
+    private func resolveRoomIdFromTikTokApi(username: String) async throws -> LiveConnectResult? {
         let qs = buildQueryString([
             ("aid", "1988"),
             ("app_language", "vi-VN"),
@@ -313,7 +325,7 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
             ("uniqueId", username),
             ("sourceType", "54")
         ])
-        guard let url = URL(string: "https://www.tiktok.com/api-live/user/room/?\(qs)") else { return "" }
+        guard let url = URL(string: "https://www.tiktok.com/api-live/user/room/?\(qs)") else { return nil }
         var req = URLRequest(url: url)
         req.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("https://www.tiktok.com/", forHTTPHeaderField: "Referer")
@@ -324,12 +336,13 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
               let user = dataObj["user"] as? [String: Any],
               let roomId = user["roomId"] as? String,
               !roomId.isEmpty else {
-            return ""
+            return nil
         }
-        return roomId
+        let viewers = ((dataObj["liveRoom"] as? [String: Any])?["liveRoomStats"] as? [String: Any])?["userCount"] as? NSNumber
+        return LiveConnectResult(roomId: roomId, initialViewers: viewers?.intValue ?? 0)
     }
 
-    private func resolveRoomIdFromEuler(username: String) async throws -> String {
+    private func resolveRoomIdFromEuler(username: String) async throws -> LiveConnectResult {
         let encodedUser = percentEncodeQuery(username)
         guard let url = URL(string: "https://api.eulerstream.com/webcast/anchors/\(encodedUser)/room_id") else {
             throw TikTokLiveError.message("ID TikTok không hợp lệ.")
@@ -353,7 +366,7 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
 
         let decoded = try JSONDecoder().decode(EulerRoomIdResponse.self, from: data)
         if let rid = decoded.room_id, !rid.isEmpty {
-            return rid
+            return LiveConnectResult(roomId: rid, initialViewers: 0)
         }
         throw TikTokLiveError.message(decoded.message ?? "Kênh @\(username) hiện chưa phát LIVE.")
     }
@@ -483,24 +496,50 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     // MARK: - WebSocket Loop, Heartbeat & Message Routing
-    private func startHeartbeatLoop() {
-        DispatchQueue.main.async { [weak self] in
-            self?.heartbeatTimer?.invalidate()
-            self?.heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
-                self?.sendHeartbeatIfOpen()
-            }
-        }
+    private let timeLock = NSLock()
+
+    private func markActivity() {
+        timeLock.lock()
+        lastMessageAt = Date().timeIntervalSince1970
+        timeLock.unlock()
     }
 
-    private func sendHeartbeatIfOpen() {
-        guard let task = wsTask, currentRoomId > 0 else { return }
-        if Date().timeIntervalSince1970 - lastMessageAt > 40.0 {
+    private func secondsSinceLastActivity() -> TimeInterval {
+        timeLock.lock()
+        let delta = Date().timeIntervalSince1970 - lastMessageAt
+        timeLock.unlock()
+        return delta
+    }
+
+    private func startHeartbeatLoop(for task: URLSessionWebSocketTask) {
+        heartbeatSource?.cancel()
+        markActivity()
+        let timer = DispatchSource.makeTimerSource(queue: hbQueue)
+        timer.schedule(deadline: .now() + 10.0, repeating: .seconds(10))
+        timer.setEventHandler { [weak self, weak task] in
+            guard let self = self, let task = task, self.wsTask === task else { return }
+            self.sendHeartbeatIfOpen(for: task)
+        }
+        heartbeatSource = timer
+        timer.resume()
+    }
+
+    private func sendHeartbeatIfOpen(for task: URLSessionWebSocketTask) {
+        guard wsTask === task, currentRoomId > 0 else { return }
+        if secondsSinceLastActivity() > 65.0 {
             disconnect(reason: "Mất phản hồi từ phòng TikTok LIVE.")
             return
         }
-        let frame = ProtoWebcastFrames.encodeHeartbeat(roomId: currentRoomId, seqId: seqId)
+        let currentSeq = seqId
         seqId += 1
+        let frame = ProtoWebcastFrames.encodeHeartbeat(roomId: currentRoomId, seqId: currentSeq)
         task.send(.data(frame)) { _ in }
+        if currentSeq % 2 == 0 {
+            task.sendPing { [weak self, weak task] error in
+                guard error == nil, let self = self, let task = task, self.wsTask === task else { return }
+                self.markActivity()
+            }
+        }
     }
 
     private func receiveLoop(for task: URLSessionWebSocketTask) {
@@ -508,7 +547,7 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
             guard let self = self, self.wsTask === task else { return }
             switch result {
             case .success(let message):
-                self.lastMessageAt = Date().timeIntervalSince1970
+                self.markActivity()
                 if case .data(let rawData) = message {
                     self.handleIncomingBinary(rawData, task: task)
                 } else if case .string(let text) = message, let d = text.data(using: .utf8) {
@@ -524,6 +563,7 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func handleIncomingBinary(_ data: Data, task: URLSessionWebSocketTask) {
+        guard self.wsTask === task else { return }
         let frame = ProtoPushFrame.decode(data)
         guard frame.payloadEncoding == "pb", !frame.payload.isEmpty else { return }
 
@@ -552,10 +592,25 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
                 DispatchQueue.main.async { [weak self] in
                     self?.onSocial?(ev)
                 }
+            case "WebcastChatMessage":
+                let ev = ProtoChatEvent.decode(msg.payload)
+                DispatchQueue.main.async { [weak self] in
+                    self?.onChat?(ev)
+                }
+            case "WebcastMemberMessage":
+                let ev = ProtoMemberEvent.decode(msg.payload)
+                DispatchQueue.main.async { [weak self] in
+                    if ev.memberCount > 0 {
+                        self?.onViewerCount?(ev.memberCount)
+                    }
+                    self?.onMember?(ev)
+                }
             case "WebcastRoomUserSeqMessage":
                 let ev = ProtoRoomUserEvent.decode(msg.payload)
-                DispatchQueue.main.async { [weak self] in
-                    self?.onViewerCount?(ev.total)
+                if ev.total > 0 {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onViewerCount?(ev.total)
+                    }
                 }
             case "WebcastControlMessage":
                 let ev = ProtoControlEvent.decode(msg.payload)
@@ -582,11 +637,16 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        guard webSocketTask === self.wsTask else { return }
         consumeOpenContinuation()?.resume(returning: ())
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        guard webSocketTask === self.wsTask else { return }
         if let cont = consumeOpenContinuation() {
+            self.wsTask = nil
+            self.wsSession?.invalidateAndCancel()
+            self.wsSession = nil
             cont.resume(throwing: TikTokLiveError.message("WebSocket đóng kết nối (mã \(closeCode.rawValue))."))
         } else if !isManualDisconnect {
             disconnect(reason: "Mất kết nối tới phòng TikTok LIVE.")
@@ -594,8 +654,12 @@ final class TikTokLiveDirectClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard task === self.wsTask else { return }
         if let error = error {
             if let cont = consumeOpenContinuation() {
+                self.wsTask = nil
+                self.wsSession?.invalidateAndCancel()
+                self.wsSession = nil
                 cont.resume(throwing: TikTokLiveError.message("Không mở được kết nối LIVE: \(error.localizedDescription)"))
             } else if !isManualDisconnect {
                 disconnect(reason: "Lỗi kết nối TikTok LIVE: \(error.localizedDescription)")
